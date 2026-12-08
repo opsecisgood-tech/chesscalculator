@@ -5,7 +5,7 @@ import { Analyzer, legalCount, type PositionResult } from './analyzer';
 import { Editor } from './editor';
 import { loadSettings, saveSettings, type Settings, type Side } from './settings';
 import { Game } from '../core/game';
-import { SIDE, fenKey, formatLine, parseUci, pvToSan, START_FEN, turnOf } from '../core/chessutil';
+import { SIDE, fenKey, formatLine, parseUci, pvToSan, START_FEN, turnOf, withTurn } from '../core/chessutil';
 import { ELO_MAX, ELO_MIN, THINK_TIMES, candidateCount, levelName, pickMove, type Pick } from '../core/elo';
 import { formatScore, lineScore, negate, toWhite, type Score } from '../core/evaluation';
 import { describeReply, explainMove, type Explanation, type ReasonKind } from '../core/explain';
@@ -224,6 +224,14 @@ export class App {
                 <button type="button" role="radio" data-act="side" data-side="b"><span class="dot b"></span>Black</button>
               </div>
             </div>
+            <div class="side-row">
+              <span class="side-label" id="first-label">Who goes first?</span>
+              <div class="seg" role="radiogroup" aria-labelledby="first-label">
+                <button type="button" role="radio" data-act="first" data-first="me">Me</button>
+                <button type="button" role="radio" data-act="first" data-first="them">Opponent</button>
+              </div>
+            </div>
+            <p class="game-note" aria-live="polite"></p>
             <div class="game-actions">
               <button type="button" data-act="new">${svgIcon(ICON.plus, 18)}<span class="lbl">New game</span></button>
               <button type="button" data-act="edit">${svgIcon(ICON.edit, 18)}<span class="lbl">Edit board</span></button>
@@ -357,6 +365,9 @@ export class App {
           break;
         case 'side':
           this.setSide(btn.dataset.side as Side);
+          break;
+        case 'first':
+          this.setFirst(btn.dataset.first as 'me' | 'them', btn);
           break;
         case 'start':
           this.navigate(0);
@@ -583,7 +594,9 @@ export class App {
     }
     btn.dataset.armed = '';
     if (btn.closest('.game')) label.textContent = 'New game';
-    this.game.reset();
+    // Keep who went first, unless the last game came from Edit board or an import.
+    const normalStart = this.game.startFen.split(' ')[0] === START_FEN.split(' ')[0];
+    this.game.reset(normalStart ? (withTurn(START_FEN, turnOf(this.game.startFen)) ?? START_FEN) : START_FEN);
     this.engine.newGame();
     this.grades.clear();
     this.refresh({ animate: true });
@@ -610,6 +623,71 @@ export class App {
       b.setAttribute('aria-checked', String(on));
     });
     this.root.dataset.side = this.settings.side;
+    this.editor?.setYou(this.settings.side);
+    this.syncFirst();
+  }
+
+  /** Who made (or makes) the first move of this game: you or your opponent. */
+  private firstMover(): 'me' | 'them' {
+    return turnOf(this.game.startFen) === this.settings.side ? 'me' : 'them';
+  }
+
+  private syncFirst() {
+    const first = this.firstMover();
+    this.root.querySelectorAll<HTMLButtonElement>('[data-act="first"]').forEach((b) => {
+      const on = b.dataset.first === first;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-checked', String(on));
+    });
+    // From the normal starting position, say so when Black is the one starting.
+    const note = this.q('.game-note');
+    if (note.dataset.kind !== 'warn') {
+      const unusual = this.game.startFen.split(' ')[0] === START_FEN.split(' ')[0] && turnOf(this.game.startFen) === 'b';
+      note.textContent = unusual ? 'Black moves first in this game. (In regular chess, White always starts.)' : '';
+      note.dataset.kind = '';
+    }
+  }
+
+  private gameNote(text: string) {
+    const note = this.q('.game-note');
+    note.textContent = text;
+    note.dataset.kind = text ? 'warn' : '';
+    if (!text) this.syncFirst();
+  }
+
+  /** Restarts the game from its starting position with you or your opponent to move first. */
+  private setFirst(who: 'me' | 'them', btn: HTMLElement) {
+    if (this.firstMover() === who) return;
+    const side = this.settings.side;
+    const turn: Side = who === 'me' ? side : side === 'w' ? 'b' : 'w';
+    const start = withTurn(this.game.startFen, turn);
+    if (!start) {
+      const mover = turn === 'w' ? 'b' : 'w';
+      const msg = `${SIDE[mover]} is in check in this position, so ${SIDE[mover]} has to move first.`;
+      this.gameNote(msg);
+      window.setTimeout(() => {
+        if (this.q('.game-note').textContent === msg) this.gameNote('');
+      }, 4000);
+      return;
+    }
+    if (this.game.plies.length > 0 && btn.dataset.armed !== '1') {
+      // Two taps instead of confirm(), which sandboxed frames (the bookmarklet window) may block.
+      this.root.querySelectorAll<HTMLElement>('[data-act="first"]').forEach((b) => (b.dataset.armed = ''));
+      btn.dataset.armed = '1';
+      this.gameNote('This restarts the game. Tap again to go ahead.');
+      window.setTimeout(() => {
+        if (btn.dataset.armed !== '1') return;
+        btn.dataset.armed = '';
+        this.gameNote('');
+      }, 3500);
+      return;
+    }
+    btn.dataset.armed = '';
+    this.gameNote('');
+    this.game.reset(start);
+    this.engine.newGame();
+    this.grades.clear();
+    this.refresh({ animate: true });
   }
 
   private async copy(text: string, btn: HTMLElement) {
@@ -694,6 +772,7 @@ export class App {
         this.refresh({ animate: false });
       },
     );
+    this.editor.setYou(this.settings.side);
     this.editor.onEdit = () => {
       if (!this.editorProblem) return;
       this.editorProblem = null;
@@ -763,6 +842,9 @@ export class App {
     if (o.analyze !== false) this.startAnalysis();
     this.updateGrades();
     this.renderTurn();
+    // A new position ends any pending "tap again" and old warnings.
+    this.root.querySelectorAll<HTMLElement>('[data-act="first"]').forEach((b) => (b.dataset.armed = ''));
+    this.gameNote('');
   }
 
   /** The game's outcome at the current move, or null while it goes on. */

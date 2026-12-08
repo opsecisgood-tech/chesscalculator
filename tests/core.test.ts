@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Chess, validateFen } from 'chess.js';
-import { seeCapture, formatLine, pvToSan, nullMove } from '../src/core/chessutil';
+import { seeCapture, formatLine, pvToSan, nullMove, withTurn, START_FEN } from '../src/core/chessutil';
 import { explainMove, describeReply } from '../src/core/explain';
 import { gradeMove, gradingThresholds, sacrificedMaterial } from '../src/core/classify';
 import { presetFen, PRESET_IDS } from '../src/app/editor';
@@ -153,6 +153,25 @@ describe('badge generosity', () => {
     const input = { fenBefore: start, uci: 'b1c3', before: [line('e2e4', 30), line('b1c3', 20)], after: [line('d7d5', -20)], inBook: false };
     expect(gradeMove({ ...input, generosity: 0.5 })?.grade).not.toBe('book');
     expect(gradeMove({ ...input, generosity: 1 })?.grade).toBe('book');
+  });
+});
+
+describe('who goes first', () => {
+  it('lets Black start from the normal position', () => {
+    expect(withTurn(START_FEN, 'b')).toBe('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1');
+    expect(new Chess(withTurn(START_FEN, 'b')!).moves()).toContain('e5');
+  });
+  it('leaves the position alone when that side already moves', () => {
+    expect(withTurn(START_FEN, 'w')).toBe(START_FEN);
+  });
+  it('clears an en passant square that no longer applies', () => {
+    const afterE4 = 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1';
+    expect(withTurn(afterE4, 'w')?.split(' ')[3]).toBe('-');
+  });
+  it('refuses when the side left waiting would be in check', () => {
+    // Black king on e8 is checked by the queen on e2: Black has to move.
+    const fen = '4k3/8/8/8/8/8/4Q3/4K3 b - - 0 1';
+    expect(withTurn(fen, 'w')).toBeNull();
   });
 });
 

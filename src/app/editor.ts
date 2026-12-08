@@ -123,8 +123,8 @@ export class Editor {
       <div class="ed-row">
         <span class="ed-label">Who moves next?</span>
         <div class="seg" role="radiogroup" aria-label="Who moves next">
-          <button type="button" role="radio" data-turn="w">White</button>
-          <button type="button" role="radio" data-turn="b">Black</button>
+          <button type="button" role="radio" data-turn="w">White<span class="you-tag" hidden>(you)</span></button>
+          <button type="button" role="radio" data-turn="b">Black<span class="you-tag" hidden>(you)</span></button>
         </div>
       </div>
       <label class="ed-row">
@@ -215,6 +215,13 @@ export class Editor {
     this.picked = null;
     this.syncControls();
     this.sync();
+  }
+
+  /** Marks which color you play in "Who moves next?". */
+  setYou(side: 'w' | 'b') {
+    this.el.querySelectorAll<HTMLElement>('[data-turn]').forEach((b) => {
+      b.querySelector<HTMLElement>('.you-tag')!.hidden = b.dataset.turn !== side;
+    });
   }
 
   private syncControls() {

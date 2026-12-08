@@ -1,4 +1,4 @@
-import { Chess, type Color, type Move, type PieceSymbol, type Square, SQUARES } from 'chess.js';
+import { Chess, type Color, type Move, type PieceSymbol, type Square, SQUARES, validateFen } from 'chess.js';
 
 export type { Color, Move, PieceSymbol, Square };
 
@@ -313,4 +313,26 @@ export function joinList(items: string[]): string {
 
 export function article(word: string): string {
   return /^[aeiou]/i.test(word) ? `an ${word}` : `a ${word}`;
+}
+
+/**
+ * The same position with the other side (or the given side) to move, or null
+ * if that is illegal: the side that is not moving may not be in check.
+ */
+export function withTurn(fen: string, turn: Color): string | null {
+  const parts = fen.split(' ');
+  if (parts[1] === turn) return fen;
+  parts[1] = turn;
+  parts[3] = '-';
+  const next = parts.join(' ');
+  if (!validateFen(next).ok) return null;
+  try {
+    const waiting = [...parts];
+    waiting[1] = turn === 'w' ? 'b' : 'w';
+    if (new Chess(waiting.join(' ')).inCheck()) return null;
+    new Chess(next);
+  } catch {
+    return null;
+  }
+  return next;
 }

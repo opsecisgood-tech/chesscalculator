@@ -10,7 +10,7 @@ Everything runs in your browser. The engine is Stockfish 19 compiled to WebAssem
 
 ## Features
 
-- **Your side, your turn.** Choose White or Black; your pieces go at the bottom. The turn banner turns white or black with the side to move, and shows "You won!", "You lost" or "It's a draw" when the game ends. Your opponent's best move stays hidden unless you peek.
+- **Your side, your turn.** Choose White or Black; your pieces go at the bottom. Choose who goes first, you or your opponent (New game remembers it). The turn banner turns white or black with the side to move, and shows "You won!", "You lost" or "It's a draw" when the game ends. Your opponent's best move stays hidden unless you peek.
 - **Edit board.** Spare pieces sit above and below the board: drag one onto a square, or tap it and then tap squares. Drag pieces around or off the board, tap one and tap where it goes, or use the bin. Pick who moves next, or start from presets (starting position, just the kings, six openings, four endgames). Castling rights follow the pieces automatically.
 - **Interactive board.** Drag and drop or click to move, with legal-move hints, animated moves, a promotion picker and move sounds. Right-click and drag to draw your own arrows; right-click a square to circle it. Shift, Alt and Ctrl change the color.
 - **Engine analysis.** Live evaluation bar, depth and speed, up to 5 engine lines, and arrows for the suggested move (amber), the engine's top choice (dashed teal, when they differ) and your opponent's best move (pink, when you peek). Arrows grow out of the piece they move; knight moves bend into an L. Hover an engine line to preview it on the board.
