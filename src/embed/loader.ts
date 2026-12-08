@@ -45,15 +45,15 @@ export function chessCalcLoader(embedUrl: string): void {
   host.style.cssText = 'all:initial;position:fixed;z-index:2147483647;left:0;top:0;';
   const shadow = host.attachShadow({ mode: 'open' });
   shadow.innerHTML = `<style>
-    .win{position:fixed;display:flex;flex-direction:column;background:#2b221b;border:1px solid #5a4839;border-radius:12px;box-shadow:0 18px 50px rgba(0,0,0,.45),0 2px 8px rgba(0,0,0,.3);overflow:hidden;font:13px/1.2 system-ui,-apple-system,"Segoe UI",sans-serif;color:#f2e8d8}
-    .bar{display:flex;align-items:center;gap:4px;height:34px;padding:0 6px 0 12px;background:#352a22;cursor:grab;user-select:none;-webkit-user-select:none;touch-action:none;flex:none}
+    .win{position:fixed;display:flex;flex-direction:column;background:#23221f;border:1px solid #4e4944;border-radius:12px;box-shadow:0 18px 50px rgba(0,0,0,.45),0 2px 8px rgba(0,0,0,.3);overflow:hidden;font:13px/1.2 system-ui,-apple-system,"Segoe UI",sans-serif;color:#f0ece6}
+    .bar{display:flex;align-items:center;gap:4px;height:34px;padding:0 6px 0 12px;background:#2d2b28;cursor:grab;user-select:none;-webkit-user-select:none;touch-action:none;flex:none}
     .bar:active{cursor:grabbing}
     .title{flex:1;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:Georgia,serif;font-size:14px}
-    .bar button{all:unset;cursor:pointer;width:26px;height:26px;border-radius:6px;display:grid;place-items:center;color:#f2e8d8;font-size:16px;line-height:1}
-    .bar button:hover{background:#4c3c30}
+    .bar button{all:unset;cursor:pointer;width:26px;height:26px;border-radius:6px;display:grid;place-items:center;color:#f0ece6;font-size:16px;line-height:1}
+    .bar button:hover{background:#423e3a}
     .bar button:focus-visible{outline:2px solid #f0a33a}
-    iframe{border:0;display:block;width:100%;background:#2b221b;flex:1}
-    .grip{position:absolute;right:0;bottom:0;width:18px;height:18px;cursor:nwse-resize;touch-action:none;background:linear-gradient(135deg,transparent 0 50%,#8f7d68 50% 58%,transparent 58% 70%,#8f7d68 70% 78%,transparent 78%)}
+    iframe{border:0;display:block;width:100%;background:#23221f;flex:1}
+    .grip{position:absolute;right:0;bottom:0;width:18px;height:18px;cursor:nwse-resize;touch-action:none;background:linear-gradient(135deg,transparent 0 50%,#8a847b 50% 58%,transparent 58% 70%,#8a847b 70% 78%,transparent 78%)}
     .win.min iframe,.win.min .grip{display:none}
     .win.busy iframe{pointer-events:none}
   </style>
