@@ -4,6 +4,8 @@ import type { BadgeStyle } from '../ui/icons';
 export type BoardTheme = 'green' | 'walnut' | 'slate';
 export type ArrowMode = 'best' | 'lines' | 'off';
 export type Side = 'w' | 'b';
+/** 'standard' is the usual board (chess.com); 'mirrored' shows the files h…a, so the king and queen trade places (Duolingo). */
+export type BoardLayout = 'standard' | 'mirrored';
 
 export interface Settings {
   elo: number;
@@ -21,6 +23,7 @@ export interface Settings {
   /** Also suggest a move when it's the opponent's turn. */
   showOpponent: boolean;
   orientation: Side;
+  layout: BoardLayout;
   animation: boolean;
 }
 
@@ -37,6 +40,7 @@ export const DEFAULTS: Settings = {
   side: 'w',
   showOpponent: false,
   orientation: 'w',
+  layout: 'standard',
   animation: true,
 };
 
@@ -55,6 +59,7 @@ export function loadSettings(): Settings {
       delete saved.pieces;
       delete saved.suggestFor;
       const s = { ...DEFAULTS, ...saved } as Settings;
+      if (s.layout !== 'mirrored') s.layout = 'standard';
       s.generosity = Math.max(0, Math.min(100, Number(s.generosity) || 0));
       return s;
     }

@@ -3,7 +3,7 @@ import { Chess, validateFen, type PieceSymbol, type Square } from 'chess.js';
 import { Engine, type EngineLine } from '../engine/engine';
 import { Analyzer, legalCount, type PositionResult } from './analyzer';
 import { Editor } from './editor';
-import { loadSettings, saveSettings, type Settings, type Side } from './settings';
+import { loadSettings, saveSettings, type BoardLayout, type Settings, type Side } from './settings';
 import { Game } from '../core/game';
 import { SIDE, fenKey, formatLine, parseUci, pvToSan, START_FEN, turnOf, withTurn } from '../core/chessutil';
 import { ELO_MAX, ELO_MIN, THINK_TIMES, candidateCount, levelName, pickMove, type Pick } from '../core/elo';
@@ -231,6 +231,13 @@ export class App {
                 <button type="button" role="radio" data-act="first" data-first="them">Opponent</button>
               </div>
             </div>
+            <div class="side-row">
+              <span class="side-label" id="layout-label">Board layout</span>
+              <div class="seg" role="radiogroup" aria-labelledby="layout-label">
+                <button type="button" role="radio" data-act="layout" data-layout="standard" title="The usual board: queen on the d-file, king on the e-file">Chess.com</button>
+                <button type="button" role="radio" data-act="layout" data-layout="mirrored" title="The board mirrored left to right, so the king and queen trade places">Duolingo</button>
+              </div>
+            </div>
             <p class="game-note" aria-live="polite"></p>
             <div class="game-actions">
               <button type="button" data-act="new">${svgIcon(ICON.plus, 18)}<span class="lbl">New game</span></button>
@@ -280,6 +287,7 @@ export class App {
     this.evalbar = new EvalBar(this.q('.evalbar-slot'));
     this.board = new Board(this.q('.board-slot'), {
       orientation: s.orientation,
+      mirrored: s.layout === 'mirrored',
       dests: (from) => (this.editor ? this.editor.dests() : this.dests(from)),
       onMove: (from, to, promo) => this.onBoardMove(from, to, promo),
       onSquareTap: (sq) => (this.editor ? this.editor.tap(sq) : false),
@@ -288,6 +296,7 @@ export class App {
     this.board.animationMs = s.animation ? 200 : 0;
     this.updateLevelLabel();
     this.syncSide();
+    this.syncLayout();
   }
 
   private dialogsHtml(): string {
@@ -368,6 +377,9 @@ export class App {
           break;
         case 'first':
           this.setFirst(btn.dataset.first as 'me' | 'them', btn);
+          break;
+        case 'layout':
+          this.setLayout(btn.dataset.layout as BoardLayout);
           break;
         case 'start':
           this.navigate(0);
@@ -625,6 +637,31 @@ export class App {
     this.root.dataset.side = this.settings.side;
     this.editor?.setYou(this.settings.side);
     this.syncFirst();
+  }
+
+  /** Chess.com (standard) or Duolingo (mirrored, king and queen trade places). Same game, same moves. */
+  private setLayout(layout: BoardLayout) {
+    if (this.settings.layout === layout) return;
+    this.settings.layout = layout;
+    saveSettings(this.settings);
+    this.board.setMirrored(layout === 'mirrored');
+    this.syncLayout();
+    const msg =
+      layout === 'mirrored'
+        ? 'Duolingo layout: the board is mirrored, so the king and queen trade places. Same game, same moves.'
+        : 'Chess.com layout: the usual board, queen on the left of the king for White.';
+    this.gameNote(msg);
+    window.setTimeout(() => {
+      if (this.q('.game-note').textContent === msg) this.gameNote('');
+    }, 4500);
+  }
+
+  private syncLayout() {
+    this.root.querySelectorAll<HTMLButtonElement>('[data-act="layout"]').forEach((b) => {
+      const on = b.dataset.layout === this.settings.layout;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-checked', String(on));
+    });
   }
 
   /** Who made (or makes) the first move of this game: you or your opponent. */

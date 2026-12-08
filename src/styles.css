@@ -457,11 +457,13 @@ button svg {
 .side-row + .side-row {
   margin-top: 8px;
 }
-.seg button.on[data-first] {
+.seg button.on[data-first],
+.seg button.on[data-layout] {
   background: var(--accent);
   color: var(--accent-ink);
 }
-.seg button[data-first] {
+.seg button[data-first],
+.seg button[data-layout] {
   padding: 6px 14px;
 }
 .game-note {

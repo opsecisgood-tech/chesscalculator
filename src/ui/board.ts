@@ -25,6 +25,8 @@ export interface Mark {
 
 export interface BoardOptions {
   orientation?: Orientation;
+  /** Show the files right to left (h…a for White), so the king and queen look swapped. */
+  mirrored?: boolean;
   /** Legal destinations for the piece on `from`, or null when it cannot move now. */
   dests: (from: Square) => Square[] | null;
   onMove: (from: Square, to: Square, promotion?: PieceSymbol) => void;
@@ -35,6 +37,7 @@ export interface BoardOptions {
 }
 
 const FILES = 'abcdefgh';
+const isLight = (sq: string) => (sq.charCodeAt(0) - 97 + (sq.charCodeAt(1) - 49)) % 2 === 1;
 const USER_COLORS = { default: '#3f9b4f', shift: '#d0453b', alt: '#3d7bd9', ctrl: '#e9a23b' };
 
 function parseBoard(fen: string): Map<Square, PieceCode> {
@@ -80,6 +83,7 @@ export class Board {
   private cells = new Map<Square, HTMLDivElement>();
   private pieces = new Map<Square, PieceEl>();
   private orientation: Orientation;
+  private mirrored: boolean;
   private selected: Square | null = null;
   private drag: Drag | null = null;
   private rightStart: Square | null = null;
@@ -101,6 +105,7 @@ export class Board {
     private opts: BoardOptions,
   ) {
     this.orientation = opts.orientation ?? 'w';
+    this.mirrored = opts.mirrored ?? false;
     this.el = document.createElement('div');
     this.el.className = 'cb';
     this.el.innerHTML = `<div class="cb-squares"></div><div class="cb-coords" aria-hidden="true"></div><div class="cb-pieces"></div><svg class="cb-arrows" viewBox="0 0 800 800" aria-hidden="true"></svg><div class="cb-badges"></div><div class="cb-promo" hidden></div>`;
@@ -129,11 +134,13 @@ export class Board {
   private xy(sq: Square): [number, number] {
     const f = sq.charCodeAt(0) - 97;
     const r = sq.charCodeAt(1) - 49;
-    return this.orientation === 'w' ? [f, 7 - r] : [7 - f, r];
+    const [x, y] = this.orientation === 'w' ? [f, 7 - r] : [7 - f, r];
+    return [this.mirrored ? 7 - x : x, y];
   }
 
   private sqAt(x: number, y: number): Square | null {
     if (x < 0 || x > 7 || y < 0 || y > 7) return null;
+    if (this.mirrored) x = 7 - x;
     const f = this.orientation === 'w' ? x : 7 - x;
     const r = this.orientation === 'w' ? 7 - y : y;
     return `${FILES[f]}${r + 1}` as Square;
@@ -159,7 +166,7 @@ export class Board {
       for (let x = 0; x < 8; x++) {
         const sq = this.sqAt(x, y)!;
         const cell = kids[y * 8 + x] as HTMLDivElement;
-        const light = (sq.charCodeAt(0) - 97 + (sq.charCodeAt(1) - 49)) % 2 === 1;
+        const light = isLight(sq);
         cell.className = `cb-sq ${light ? 'light' : 'dark'}`;
         cell.dataset.sq = sq;
         this.cells.set(sq, cell);
@@ -169,12 +176,12 @@ export class Board {
     let html = '';
     for (let x = 0; x < 8; x++) {
       const sq = this.sqAt(x, 7)!;
-      const light = (x + 7) % 2 === 0;
+      const light = isLight(sq);
       html += `<span class="cb-file ${light ? 'on-light' : 'on-dark'}" style="left:${x * 12.5}%">${sq[0]}</span>`;
     }
     for (let y = 0; y < 8; y++) {
       const sq = this.sqAt(0, y)!;
-      const light = y % 2 === 0;
+      const light = isLight(sq);
       html += `<span class="cb-rank ${light ? 'on-light' : 'on-dark'}" style="top:${y * 12.5}%">${sq[1]}</span>`;
     }
     this.coordsEl.innerHTML = html;
@@ -190,6 +197,21 @@ export class Board {
   setOrientation(o: Orientation) {
     if (o === this.orientation) return;
     this.orientation = o;
+    this.relayout();
+  }
+
+  isMirrored(): boolean {
+    return this.mirrored;
+  }
+
+  /** Mirrored shows the files right to left, so the king and queen trade places on screen. */
+  setMirrored(m: boolean) {
+    if (m === this.mirrored) return;
+    this.mirrored = m;
+    this.relayout();
+  }
+
+  private relayout() {
     this.layoutSquares();
     for (const [sq, p] of this.pieces) {
       p.el.classList.add('no-anim');
@@ -387,7 +409,7 @@ export class Board {
     const all = [...[...this.engineArrows].reverse(), ...this.userArrows];
     const keys = new Set<string>();
     for (const a of all) {
-      const key = `${a.from}${a.to}${a.color}${this.orientation}`;
+      const key = `${a.from}${a.to}${a.color}${this.orientation}${this.mirrored ? 'm' : ''}`;
       keys.add(key);
       html += this.arrowSvg(a, !this.shownArrows.has(key));
     }
