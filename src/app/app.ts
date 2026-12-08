@@ -3,16 +3,28 @@ import { Chess, validateFen, type PieceSymbol, type Square } from 'chess.js';
 import { Engine, type EngineLine } from '../engine/engine';
 import { Analyzer, legalCount, type PositionResult } from './analyzer';
 import { Editor } from './editor';
-import { loadSettings, saveSettings, type BoardLayout, type Settings, type Side } from './settings';
-import { Game } from '../core/game';
-import { SIDE, fenKey, formatLine, parseUci, pvToSan, START_FEN, turnOf, withTurn } from '../core/chessutil';
+import { loadSettings, saveSettings, type AppMode, type BoardLayout, type Settings, type Side } from './settings';
+import { Game, type Ply } from '../core/game';
+import { SIDE, fenKey, formatLine, other, parseUci, pvToSan, START_FEN, turnOf, withTurn } from '../core/chessutil';
+import {
+  PRACTICE,
+  botLevel,
+  coachFeedback,
+  gameOverNote,
+  hintFor,
+  narrateReply,
+  pickBotMove,
+  practiceFor,
+  type CoachNote,
+  type Narration,
+} from '../core/coach';
 import { ELO_MAX, ELO_MIN, THINK_TIMES, candidateCount, levelName, pickMove, type Pick } from '../core/elo';
 import { formatScore, lineScore, negate, toWhite, type Score } from '../core/evaluation';
 import { describeReply, explainMove, type Explanation, type ReasonKind } from '../core/explain';
 import { accuracyFromLosses, gradeMove, type Grade, type GradeResult } from '../core/classify';
 import { isBookPosition, openingName } from '../core/openings';
 import { gameOutcome, resultMarks, type Outcome } from '../core/result';
-import { Board, type Arrow } from '../ui/board';
+import { Board, type Arrow, type Mark } from '../ui/board';
 import { EvalBar } from '../ui/evalbar';
 import { GRADE_COLOR, gradeIcon, resultIcon, setBadgeStyle } from '../ui/icons';
 import { applyPieces, pieceUrl, type PieceCode } from '../ui/pieces';
@@ -21,7 +33,9 @@ import { playSound } from '../ui/sound';
 
 export type Mode = 'full' | 'embed';
 
-const GAME_KEY = 'chesscalc:game:v1';
+/** Each mode keeps its own game, so switching back and forth loses nothing. */
+const GAME_KEYS: Record<AppMode, string> = { calc: 'chesscalc:game:v1', coach: 'chesscalc:coach-game:v1' };
+const LEARN_KEY = 'chesscalc:learn-closed';
 
 const COLORS = {
   pick: '#f4a531',
@@ -40,6 +54,7 @@ const ICON = {
   gear: '<path d="M10.3 2h3.4l.5 2.6 1.6.9 2.5-.9 1.7 2.9-2 1.8v1.9l2 1.7-1.7 3-2.5-.9-1.6.9-.5 2.6h-3.4l-.5-2.6-1.6-.9-2.5.9-1.7-3 2-1.7V9.3l-2-1.8 1.7-2.9 2.5.9 1.6-.9zM12 8.6a3.4 3.4 0 1 0 0 6.8 3.4 3.4 0 0 0 0-6.8z" transform="translate(0 1)"/>',
   plus: '<path d="M10.6 4h2.8v6.6H20v2.8h-6.6V20h-2.8v-6.6H4v-2.8h6.6z"/>',
   edit: '<path d="M15.2 3.6l5.2 5.2L9.6 19.6 3 21l1.4-6.6zM6.6 15.6l-.6 2.4 2.4-.6z"/>',
+  bulb: '<path d="M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2zM9 19h6v1.5a1.5 1.5 0 0 1-1.5 1.5h-3A1.5 1.5 0 0 1 9 20.5z"/>',
 };
 
 function svgIcon(path: string, size = 20): string {
@@ -157,6 +172,19 @@ export class App {
   private editorProblem: string | null = null;
   private legalByFen: { fen: string; dests: Map<Square, Square[]> } | null = null;
   private restartTimer = 0;
+  /** Coach mode: what the coach said about each of your moves, by grade key. */
+  private coachNotes = new Map<string, CoachNote>();
+  /** Your moves where you chose "Keep going" after a big mistake. */
+  private coachGoOn = new Set<string>();
+  /** Your moves whose grade never came in: the coach plays on without a word. */
+  private coachSkip = new Set<string>();
+  private coachWait: { key: string; timer: number } | null = null;
+  private botTimer = 0;
+  private botFen = '';
+  private hint: { fen: string; step: number } | null = null;
+  /** After taking a mistake back: the better move, shown on that position. */
+  private retry: { fen: string; uci: string; san: string; why: string } | null = null;
+  private narrated: { key: string; value: Narration | null } | null = null;
 
   constructor(
     root: HTMLElement,
@@ -187,6 +215,7 @@ export class App {
     this.root.innerHTML = `
       <header class="topbar">
         <a class="brand" href="./" aria-label="Chess Calculator home">${BRAND_SVG}<span>Chess Calculator</span></a>
+        ${this.modeTabsHtml()}
         <span class="engine-state" data-state="loading" role="status">Starting Stockfish…</span>
         <a class="top-link" href="./bookmarklet.html">Bookmarklet</a>
         <button type="button" class="icon-btn" data-act="settings" title="Settings" aria-label="Settings">${svgIcon(ICON.gear)}</button>
@@ -216,6 +245,17 @@ export class App {
           </div>
         </section>
         <aside class="panel">
+          <div class="panel-tabs">${this.modeTabsHtml()}</div>
+          <section class="card coach only-coach" aria-live="polite">
+            <div class="coach-head">
+              <span class="coach-face" aria-hidden="true"></span>
+              <div class="coach-id"><h2>Coach</h2><span class="coach-sub"></span></div>
+              <span class="coach-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+            </div>
+            <div class="coach-you"></div>
+            <div class="coach-say"></div>
+            <div class="coach-actions"></div>
+          </section>
           <section class="card game">
             <div class="side-row">
               <span class="side-label" id="side-label">I'm playing</span>
@@ -224,7 +264,12 @@ export class App {
                 <button type="button" role="radio" data-act="side" data-side="b"><span class="dot b"></span>Black</button>
               </div>
             </div>
-            <div class="side-row">
+            <div class="coach-level only-coach">
+              <div class="side-row"><label class="side-label" for="coach-level">Coach level</label><output class="coach-level-name" for="coach-level"></output></div>
+              <input id="coach-level" class="range" type="range" min="0" max="4" step="1" value="${s.coachLevel}" aria-describedby="coach-level-blurb">
+              <p class="coach-level-blurb" id="coach-level-blurb"></p>
+            </div>
+            <div class="side-row only-calc">
               <span class="side-label" id="first-label">Who goes first?</span>
               <div class="seg" role="radiogroup" aria-labelledby="first-label">
                 <button type="button" role="radio" data-act="first" data-first="me">Me</button>
@@ -244,7 +289,8 @@ export class App {
               <button type="button" data-act="edit">${svgIcon(ICON.edit, 18)}<span class="lbl">Edit board</span></button>
             </div>
           </section>
-          <section class="card suggest" aria-live="polite">
+          ${this.learnHtml()}
+          <section class="card suggest only-calc" aria-live="polite">
             <div class="suggest-head"><h2 class="suggest-for"></h2><span class="depth"></span><button type="button" class="head-link" data-act="peek" hidden>Hide</button></div>
             <div class="suggest-move"><span class="hero"></span><span class="hero-eval"></span></div>
             <p class="suggest-verdict"></p>
@@ -258,8 +304,8 @@ export class App {
               <button type="button" data-act="stop" hidden>Stop thinking</button>
             </div>
           </section>
-          <section class="card lastmove" hidden></section>
-          <section class="card level">
+          <section class="card lastmove only-calc" hidden></section>
+          <section class="card level only-calc">
             <div class="level-head">
               <label for="elo">Suggestion strength</label>
               <output id="elo-out" for="elo"></output>
@@ -272,7 +318,7 @@ export class App {
             <div class="accuracy"></div>
             <ol class="move-list"></ol>
           </section>
-          <details class="card lines">
+          <details class="card lines only-calc">
             <summary>Engine lines</summary>
             <ol class="line-list"></ol>
           </details>
@@ -295,8 +341,62 @@ export class App {
     });
     this.board.animationMs = s.animation ? 200 : 0;
     this.updateLevelLabel();
+    this.updateCoachLevel();
+    this.syncMode();
     this.syncSide();
     this.syncLayout();
+  }
+
+  private modeTabsHtml(): string {
+    return `<div class="seg mode-tabs" role="radiogroup" aria-label="Mode">
+      <button type="button" role="radio" data-act="mode" data-mode="calc" title="Get the best move for a game you're playing somewhere else">Calculator</button>
+      <button type="button" role="radio" data-act="mode" data-mode="coach" title="Play against the coach and learn as you go">Coach</button>
+    </div>`;
+  }
+
+  /** The beginner's corner in coach mode: the rules that matter, piece values, habits, practice. */
+  private learnHtml(): string {
+    let closed = false;
+    try {
+      closed = localStorage.getItem(LEARN_KEY) === '1';
+    } catch {
+      /* storage unavailable */
+    }
+    const values: [PieceCode, number, string][] = [
+      ['wp', 1, 'Pawn'],
+      ['wn', 3, 'Knight'],
+      ['wb', 3, 'Bishop'],
+      ['wr', 5, 'Rook'],
+      ['wq', 9, 'Queen'],
+    ];
+    return `
+          <details class="card learn only-coach"${closed ? '' : ' open'}>
+            <summary>New to chess? Start here</summary>
+            <div class="learn-body">
+              <h3>How you win</h3>
+              <p>Attack the other king so it can't escape. That's <b>checkmate</b>, and it wins the game.</p>
+              <dl class="terms">
+                <div><dt>Check</dt><dd>A king is under attack. That player must fix it right away: move the king, block the attack, or capture the attacker.</dd></div>
+                <div><dt>Checkmate</dt><dd>Check with no way out. Game over!</dd></div>
+                <div><dt>Stalemate</dt><dd>The player to move has no legal move but isn't in check. It's a draw, so be careful when you're winning.</dd></div>
+              </dl>
+              <h3>What the pieces are worth</h3>
+              <ul class="values">${values
+                .map(([code, n, name]) => `<li><span class="fig" style="background-image:${pieceUrl(code)}"></span><b>${n}</b><span>${name}</span></li>`)
+                .join('')}</ul>
+              <p>Don't give pieces away for free, and grab the ones I leave unprotected. The king has no points because it can never be taken: keep it safe!</p>
+              <h3>Three good habits</h3>
+              <ol class="habits">
+                <li>Start by moving a middle pawn, like e4 or d4.</li>
+                <li>Bring out your knights and bishops.</li>
+                <li>Castle early to keep your king safe.</li>
+              </ol>
+              <p class="fine">Not sure how a piece moves? Tap it, and dots show where it can go.</p>
+              <h3>Practice checkmates</h3>
+              <p class="fine">You play White. I'll defend as well as I can.</p>
+              <div class="practice">${PRACTICE.map((p) => `<button type="button" data-act="practice" data-id="${p.id}">${esc(p.title)}</button>`).join('')}</div>
+            </div>
+          </details>`;
   }
 
   private dialogsHtml(): string {
@@ -328,6 +428,9 @@ export class App {
       <dialog class="dlg dlg-settings" aria-labelledby="settings-title">
         <form method="dialog" class="dlg-body">
           <h2 id="settings-title">Settings</h2>
+          <h3>Coach</h3>
+          ${check('coachPause', 'Stop the game when I make a big mistake, so I can take it back')}
+          ${check('coachWarn', 'Point out threats and chances, like a piece I can take')}
           <h3>Suggestions</h3>
           <label class="field row"><span>Thinking time</span>
             <select name="think">${THINK_TIMES.map((t) => opt(t.id, THINK_LABEL[t.id], s.think)).join('')}</select></label>
@@ -394,8 +497,33 @@ export class App {
           this.navigate(this.game.plies.length);
           break;
         case 'takeback':
-          if (this.game.takeBack()) this.refresh({ animate: true });
+          if (this.isCoach()) this.coachTakeBack();
+          else if (this.game.takeBack()) this.refresh({ animate: true });
           break;
+        case 'mode':
+          this.setMode(btn.dataset.mode as AppMode);
+          break;
+        case 'hint':
+          this.nextHint();
+          break;
+        case 'retry':
+          this.coachTakeBack();
+          break;
+        case 'go-on': {
+          const last = this.game.lastPly;
+          if (last) this.coachGoOn.add(this.gradeKey(last.fenBefore, last.uci));
+          this.coachTick();
+          break;
+        }
+        case 'practice':
+          this.startPractice(btn.dataset.id!);
+          break;
+        case 'again': {
+          const p = this.isCoach() ? practiceFor(this.game.startFen) : undefined;
+          if (p) this.startPractice(p.id);
+          else this.newGame(btn);
+          break;
+        }
         case 'play':
           if (this.shown) this.playUci(this.shown.uci);
           break;
@@ -455,6 +583,24 @@ export class App {
         const need = Math.min(candidateCount(this.settings.elo, this.settings.lines), legalCount(this.game.fen));
         if (this.current && this.current.multipv < need) this.startAnalysis();
       }, 250);
+    });
+
+    const coachLevel = this.q<HTMLInputElement>('#coach-level');
+    coachLevel.addEventListener('input', () => {
+      this.settings.coachLevel = Number(coachLevel.value);
+      saveSettings(this.settings);
+      this.updateCoachLevel();
+      this.renderCoach();
+      // The coach's turn: think again with the right number of candidate moves.
+      if (this.isCoach() && !this.myTurn()) this.startAnalysis();
+    });
+    const learn = this.q<HTMLDetailsElement>('.learn');
+    learn.addEventListener('toggle', () => {
+      try {
+        localStorage.setItem(LEARN_KEY, learn.open ? '0' : '1');
+      } catch {
+        /* storage unavailable */
+      }
     });
 
     const lineList = this.q('.line-list');
@@ -527,6 +673,15 @@ export class App {
         case 'animation':
           s.animation = on;
           this.board.animationMs = s.animation ? 200 : 0;
+          break;
+        case 'coachPause':
+          s.coachPause = on;
+          this.coachTick();
+          break;
+        case 'coachWarn':
+          s.coachWarn = on;
+          this.renderCoach();
+          this.drawArrows();
           break;
       }
       saveSettings(s);
@@ -608,9 +763,11 @@ export class App {
     if (btn.closest('.game')) label.textContent = 'New game';
     // Keep who went first, unless the last game came from Edit board or an import.
     const normalStart = this.game.startFen.split(' ')[0] === START_FEN.split(' ')[0];
-    this.game.reset(normalStart ? (withTurn(START_FEN, turnOf(this.game.startFen)) ?? START_FEN) : START_FEN);
+    if (this.isCoach()) this.game.reset(START_FEN);
+    else this.game.reset(normalStart ? (withTurn(START_FEN, turnOf(this.game.startFen)) ?? START_FEN) : START_FEN);
     this.engine.newGame();
     this.grades.clear();
+    this.resetCoach();
     this.refresh({ animate: true });
   }
 
@@ -623,6 +780,12 @@ export class App {
     this.board.setOrientation(side);
     this.editor?.renderTrays();
     this.syncSide();
+    if (this.isCoach() && !this.editor) {
+      this.hint = null;
+      this.retry = null;
+      this.startAnalysis();
+      this.updateNavButtons();
+    }
     this.renderAnalysis();
     this.renderLastMove();
     this.renderMoveList();
@@ -801,6 +964,7 @@ export class App {
         close();
         this.game.reset(fen);
         this.grades.clear();
+        this.resetCoach();
         this.engine.newGame();
         this.refresh({ animate: false });
       },
@@ -826,6 +990,8 @@ export class App {
 
   private dests(from: Square): Square[] | null {
     const fen = this.game.fen;
+    // Against the coach you only move your own pieces, on your turn.
+    if (this.isCoach() && turnOf(fen) !== this.settings.side) return null;
     if (!this.legalByFen || this.legalByFen.fen !== fen) {
       const map = new Map<Square, Square[]>();
       for (const m of new Chess(fen).moves({ verbose: true })) {
@@ -868,6 +1034,7 @@ export class App {
 
   private refresh(o: { animate?: boolean; analyze?: boolean } = {}) {
     const fen = this.game.fen;
+    if (this.retry && this.retry.fen !== fen) this.retry = null;
     const chess = new Chess(fen);
     const last = this.game.lastPly;
     const check = chess.inCheck() ? chess.findPiece({ type: 'k', color: chess.turn() })[0] : null;
@@ -905,7 +1072,8 @@ export class App {
     this.q<HTMLButtonElement>('[data-act="back"]').disabled = c === 0;
     this.q<HTMLButtonElement>('[data-act="forward"]').disabled = c >= n;
     this.q<HTMLButtonElement>('.controls [data-act="end"]').disabled = c >= n;
-    this.q<HTMLButtonElement>('[data-act="takeback"]').disabled = c === 0 || c !== n;
+    const undoable = this.isCoach() ? this.game.plies.some((p) => p.color === this.settings.side) : c > 0;
+    this.q<HTMLButtonElement>('[data-act="takeback"]').disabled = !undoable || c !== n;
   }
 
   /* ================= turn banner ================= */
@@ -935,20 +1103,24 @@ export class App {
         color = outcome.winner ?? 'n';
         title = won ? 'You won!' : 'You lost';
         sub = won ? 'Checkmate. Nice one!' : 'Checkmate. Get them next time.';
-        actions = '<button type="button" class="primary" data-act="new">Play again</button>';
+        actions = '<button type="button" class="primary" data-act="again">Play again</button>';
       } else if (outcome) {
         who = 'draw';
         color = 'n';
         title = "It's a draw";
         sub = DRAW_REASON[outcome.kind];
-        actions = '<button type="button" class="primary" data-act="new">Play again</button>';
+        actions = '<button type="button" class="primary" data-act="again">Play again</button>';
       } else {
         const mine = turn === side;
         const inCheck = new Chess(fen).inCheck();
         who = mine ? 'you' : 'them';
         color = turn;
         title = mine ? 'Your turn' : "Opponent's turn";
-        if (mine) {
+        if (this.isCoach()) {
+          title = mine ? 'Your turn' : "Coach's turn";
+          if (mine) sub = inCheck ? "You're in check! Get your king out of danger." : 'Drag a piece, or tap it to see where it can go.';
+          else sub = this.coachPaused() ? 'Paused. Try that move again, or keep going.' : this.coachReviewing() ? 'Looking at your move…' : 'Thinking…';
+        } else if (mine) {
           const hint = this.shown ? `${this.settings.elo >= ELO_MAX ? 'Best move' : 'Try'}: ${this.shown.san}` : 'Finding your best move…';
           sub = inCheck ? `You're in check! ${this.shown ? hint : ''}` : hint;
         } else {
@@ -986,12 +1158,23 @@ export class App {
     this.pick = null;
     this.pickScore = null;
     this.renderAnalysis();
-    const think = THINK_TIMES.find((t) => t.id === this.settings.think) ?? THINK_TIMES[1];
-    this.analyzer.setFocus({
-      fen,
-      multipv: candidateCount(this.settings.elo, this.settings.lines),
-      movetime: think.ms,
-    });
+    if (this.isCoach()) {
+      // The coach's turn: enough candidates for its pick, and a quick search. Yours: a hint and a grade.
+      this.cancelBot();
+      const coachTurn = !this.myTurn();
+      this.analyzer.setFocus({
+        fen,
+        multipv: coachTurn ? botLevel(this.settings.coachLevel).multipv : 3,
+        movetime: coachTurn ? 1000 : 2500,
+      });
+    } else {
+      const think = THINK_TIMES.find((t) => t.id === this.settings.think) ?? THINK_TIMES[1];
+      this.analyzer.setFocus({
+        fen,
+        multipv: candidateCount(this.settings.elo, this.settings.lines),
+        movetime: think.ms,
+      });
+    }
     // Then, in the background, every position of the game so all moves get graded.
     const fens = [this.game.startFen, ...this.game.plies.map((p) => p.fenAfter)];
     this.analyzer.setReviewTargets(fens);
@@ -1002,6 +1185,7 @@ export class App {
     this.current = r;
     this.repick();
     if (r.done) this.updateGrades();
+    else if (this.isCoach()) this.coachTick();
   }
 
   /** Re-derives the suggestion for the current Elo from the analysis we already have. */
@@ -1068,6 +1252,13 @@ export class App {
     const side = this.settings.side;
     const r = this.current;
     this.updateEvalBar();
+    if (this.isCoach()) {
+      this.shown = null;
+      this.renderCoach();
+      this.drawArrows();
+      this.renderTurn();
+      return;
+    }
 
     const forEl = this.q('.suggest-for');
     const hero = this.q('.hero');
@@ -1222,6 +1413,13 @@ export class App {
 
   private drawArrows() {
     if (this.editor) return;
+    if (this.isCoach()) {
+      const { arrows, marks } = this.coachDrawings();
+      this.board.setEngineArrows(arrows);
+      this.board.setEngineMarks(marks);
+      return;
+    }
+    this.board.setEngineMarks([]);
     const arrows: Arrow[] = [];
     const r = this.current;
     const mine = this.myTurn();
@@ -1255,6 +1453,383 @@ export class App {
       }
     }
     this.board.setEngineArrows(arrows);
+  }
+
+  /* ================= coach ================= */
+
+  private isCoach(): boolean {
+    return this.settings.mode === 'coach';
+  }
+
+  /** Calculator (a game played somewhere else) or Coach (a game against the coach). Each keeps its own game. */
+  private setMode(mode: AppMode) {
+    if (this.settings.mode === mode) return;
+    this.editor?.cancel();
+    this.saveGame();
+    this.cancelBot();
+    this.settings.mode = mode;
+    saveSettings(this.settings);
+    this.loadGame();
+    this.grades.clear();
+    this.resetCoach();
+    this.engine.newGame();
+    this.syncMode();
+    this.refresh({ animate: false });
+    this.q('.panel').scrollTop = 0;
+  }
+
+  private syncMode() {
+    const mode = this.settings.mode;
+    this.root.dataset.mode = mode;
+    this.root.querySelectorAll<HTMLButtonElement>('[data-act="mode"]').forEach((b) => {
+      const on = b.dataset.mode === mode;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-checked', String(on));
+    });
+  }
+
+  private resetCoach() {
+    this.coachNotes.clear();
+    this.coachGoOn.clear();
+    this.coachSkip.clear();
+    if (this.coachWait) window.clearTimeout(this.coachWait.timer);
+    this.coachWait = null;
+    this.hint = null;
+    this.retry = null;
+    this.narrated = null;
+    this.cancelBot();
+  }
+
+  private cancelBot() {
+    if (this.botTimer) window.clearTimeout(this.botTimer);
+    this.botTimer = 0;
+    this.botFen = '';
+  }
+
+  private updateCoachLevel() {
+    const lvl = botLevel(this.settings.coachLevel);
+    this.q('.coach-level-name').textContent = lvl.name;
+    this.q('.coach-level-blurb').textContent = lvl.blurb;
+    this.q<HTMLInputElement>('#coach-level').style.setProperty('--fill', `${(this.settings.coachLevel / 4) * 100}%`);
+  }
+
+  /** Your last move, when it is the last move played (so the coach is about to answer it). */
+  private pendingYou(): { ply: Ply; key: string } | null {
+    const last = this.game.lastPly;
+    if (!last || last.color !== this.settings.side) return null;
+    return { ply: last, key: this.gradeKey(last.fenBefore, last.uci) };
+  }
+
+  private live(): boolean {
+    return this.game.cursor === this.game.plies.length && !this.outcome();
+  }
+
+  private coachPaused(): boolean {
+    const p = this.pendingYou();
+    if (!p || !this.live() || !this.settings.coachPause || this.coachGoOn.has(p.key)) return false;
+    return !!this.coachNotes.get(p.key)?.pause;
+  }
+
+  private coachReviewing(): boolean {
+    const p = this.pendingYou();
+    return !!p && this.live() && !this.coachNotes.has(p.key) && !this.coachSkip.has(p.key);
+  }
+
+  /** Builds the coach's note on one of your moves once its grade is in. */
+  private ensureNote(ply: Ply, key: string) {
+    if (this.coachNotes.has(key)) return;
+    const g = this.grades.get(key);
+    if (!g && legalCount(ply.fenAfter) > 0) return;
+    const note = coachFeedback({
+      fenBefore: ply.fenBefore,
+      uci: ply.uci,
+      grade: g?.grade ?? null,
+      best: g?.bestMove ?? this.usable(ply.fenBefore)?.lines[0]?.pv[0] ?? null,
+      after: this.analyzer.get(ply.fenAfter)?.lines ?? [],
+      opening: g?.grade === 'book' ? openingName(this.game.fens()) : null,
+    });
+    if (note) this.coachNotes.set(key, note);
+  }
+
+  /**
+   * Moves the coach game along: a note on your move once it is graded, a pause
+   * after a big mistake, then the coach's reply once its search is done.
+   */
+  private coachTick() {
+    if (!this.isCoach() || this.editor) {
+      this.cancelBot();
+      return;
+    }
+    const fen = this.game.fen;
+    const pending = this.pendingYou();
+    if (pending) this.ensureNote(pending.ply, pending.key);
+    const show = () => {
+      this.renderCoach();
+      this.renderTurn();
+    };
+    if (!this.live() || turnOf(fen) === this.settings.side) {
+      this.cancelBot();
+      show();
+      return;
+    }
+    // The coach's turn. First a word about your move; give up on it if the grade never comes.
+    if (pending && !this.coachNotes.has(pending.key) && !this.coachSkip.has(pending.key)) {
+      if (this.coachWait?.key !== pending.key) {
+        if (this.coachWait) window.clearTimeout(this.coachWait.timer);
+        const key = pending.key;
+        const timer = window.setTimeout(() => {
+          if (this.coachWait?.key !== key) return;
+          this.coachWait = null;
+          this.coachSkip.add(key);
+          this.coachTick();
+        }, 8000);
+        this.coachWait = { key, timer };
+      }
+      this.cancelBot();
+      show();
+      return;
+    }
+    if (this.coachPaused()) {
+      this.cancelBot();
+      show();
+      return;
+    }
+    const r = this.analyzer.get(fen);
+    const ready = (r && r.done && r.lines.length > 0) || this.engine.status === 'error';
+    if (ready && !(this.botTimer && this.botFen === fen)) {
+      this.cancelBot();
+      this.botFen = fen;
+      this.botTimer = window.setTimeout(
+        () => {
+          this.botTimer = 0;
+          this.botFen = '';
+          if (!this.isCoach() || this.editor || this.game.fen !== fen || !this.live()) return;
+          const uci = pickBotMove(fen, this.analyzer.get(fen)?.lines ?? [], botLevel(this.settings.coachLevel));
+          if (uci) this.playUci(uci);
+        },
+        pending ? 1100 : 600,
+      );
+    }
+    show();
+  }
+
+  /** Back to your last turn: takes back the coach's reply too, and remembers the better move. */
+  private coachTakeBack() {
+    this.cancelBot();
+    const side = this.settings.side;
+    if (this.game.cursor !== this.game.plies.length) this.game.goTo(this.game.plies.length);
+    let undone: Ply | null = null;
+    while (this.game.cursor > 0) {
+      const p = this.game.lastPly!;
+      this.game.takeBack();
+      if (p.color === side) {
+        undone = p;
+        break;
+      }
+    }
+    this.retry = null;
+    if (undone) {
+      const note = this.coachNotes.get(this.gradeKey(undone.fenBefore, undone.uci));
+      if (note?.better && note.tone !== 'great' && note.tone !== 'good') this.retry = { fen: undone.fenBefore, ...note.better };
+    }
+    this.hint = null;
+    this.refresh({ animate: true });
+  }
+
+  private nextHint() {
+    const fen = this.game.fen;
+    const step = this.hint && this.hint.fen === fen ? Math.min(3, this.hint.step + 1) : 1;
+    this.hint = { fen, step };
+    this.renderCoach();
+    this.drawArrows();
+  }
+
+  private startPractice(id: string) {
+    const p = PRACTICE.find((x) => x.id === id);
+    if (!p) return;
+    this.editor?.cancel();
+    this.cancelBot();
+    if (this.settings.side !== 'w') this.setSide('w');
+    this.game.reset(p.fen);
+    this.grades.clear();
+    this.resetCoach();
+    this.engine.newGame();
+    this.refresh({ animate: true });
+    this.q('.panel').scrollTop = 0;
+    this.q('.turn').scrollIntoView({ block: 'nearest' });
+  }
+
+  /** The engine's best move here, once the search is deep enough to trust. */
+  private bestHere(): string | null {
+    const r = this.current;
+    if (!r || fenKey(r.fen) !== fenKey(this.game.fen) || !r.lines[0]) return null;
+    return r.done || r.depth >= 10 ? r.lines[0].pv[0] : null;
+  }
+
+  /** What the coach says about its own last move (cached per position). */
+  private narration(): Narration | null {
+    const last = this.game.lastPly;
+    if (!last || last.color === this.settings.side) return null;
+    const best = this.bestHere();
+    const key = `${fenKey(last.fenBefore)}|${last.uci}|${best}|${this.settings.coachWarn}`;
+    if (this.narrated?.key !== key) {
+      this.narrated = { key, value: narrateReply(last.fenBefore, last.uci, { warn: this.settings.coachWarn, best }) };
+    }
+    return this.narrated.value;
+  }
+
+  private noteHtml(ply: Ply, n: CoachNote, g?: GradeResult): string {
+    const icon = g ? gradeIcon(g.grade, 26) : '';
+    const better = n.better
+      ? `<p class="cy-better"><span class="label">Better:</span> <b>${figurine(n.better.san, ply.color)}</b>${n.better.why ? ` ${esc(n.better.why)}` : ''}</p>`
+      : '';
+    const tip = n.tip ? `<p class="cy-tip"><span class="label">Tip:</span> ${esc(n.tip)}</p>` : '';
+    return `<div class="cy" data-tone="${n.tone}">
+      <p class="cy-head">${icon}<span><span class="who">You played</span> ${figurine(ply.san, ply.color)}</span></p>
+      <p class="cy-title">${esc(n.title)}</p>
+      ${n.text ? `<p class="cy-text">${esc(n.text)}</p>` : ''}${better}${tip}
+    </div>`;
+  }
+
+  /** The coach card: a note on your last move, what the coach says now, and what you can do. */
+  private renderCoach() {
+    if (!this.isCoach()) return;
+    const card = this.q('.coach');
+    const side = this.settings.side;
+    const fen = this.game.fen;
+    const lvl = botLevel(this.settings.coachLevel);
+    this.q('.coach-face').style.backgroundImage = pieceUrl(`${other(side)}n` as PieceCode);
+    this.q('.coach-sub').textContent = `Playing ${SIDE[other(side)]}, ${lvl.name.toLowerCase()} level`;
+
+    const outcome = this.outcome();
+    const atEnd = this.game.cursor === this.game.plies.length;
+    const mine = turnOf(fen) === side;
+    const paused = this.coachPaused();
+    const reviewing = this.coachReviewing();
+    const hasYourMove = this.game.plies.some((p) => p.color === side);
+    const takeBackBtn = hasYourMove && atEnd ? '<button type="button" class="ghost" data-act="takeback">Take back</button>' : '';
+
+    // Your most recent move, unless it just ended the game (the ending says it all).
+    let you = '';
+    const played = this.game.plies.slice(0, this.game.cursor);
+    const yours = [...played].reverse().find((p) => p.color === side);
+    if (yours && !(outcome && played[played.length - 1] === yours)) {
+      const key = this.gradeKey(yours.fenBefore, yours.uci);
+      const note = this.coachNotes.get(key);
+      if (note) you = this.noteHtml(yours, note, this.grades.get(key));
+      else if (reviewing && yours === this.game.lastPly)
+        you = `<div class="cy wait"><p class="cy-head"><span><span class="who">You played</span> ${figurine(yours.san, yours.color)}</span></p><p class="cy-text">Let me look at that…</p></div>`;
+    }
+
+    let title = '';
+    const lines: string[] = [];
+    let check = '';
+    let hintText = '';
+    let tip = '';
+    let actions = '';
+    const practice = practiceFor(this.game.startFen);
+    if (this.engine.status === 'error') {
+      lines.push("My chess brain didn't load. Try reloading the page.");
+    } else if (!atEnd) {
+      lines.push("You're looking back at an earlier move. Tap “Back to now” to keep playing.");
+      actions = '<button type="button" class="primary" data-act="end">Back to now</button>';
+    } else if (outcome) {
+      const end = gameOverNote(fen, outcome, side);
+      title = end.title;
+      lines.push(end.text);
+      tip = end.tip ?? '';
+      actions = `<button type="button" class="primary" data-act="again">${practice ? 'Try again' : 'Play again'}</button>${outcome.kind === 'checkmate' && outcome.winner !== side ? takeBackBtn : ''}`;
+    } else if (!mine) {
+      if (paused) {
+        title = 'Want to try that again?';
+        lines.push('Take the move back and look for a better one, or keep going and see what happens.');
+        actions = '<button type="button" class="primary" data-act="retry">Try again</button><button type="button" data-act="go-on">Keep going</button>';
+      } else if (reviewing) {
+        lines.push('Thinking about your move…');
+      } else if (this.game.cursor === 0) {
+        title = "Hi! I'm your coach.";
+        lines.push(`I'm playing ${SIDE[other(side)]}, so I'll go first.`);
+      } else {
+        lines.push('My turn. Let me think…');
+      }
+    } else {
+      if (this.retry && this.retry.fen === fen) {
+        title = "Let's try that again";
+        lines.push(`A better move was ${this.retry.san}.${this.retry.why ? ` ${this.retry.why}` : ''} Or find a different good move.`);
+      } else if (this.game.cursor === 0) {
+        if (practice) {
+          title = practice.title;
+          lines.push(practice.intro);
+        } else if (fenKey(fen) === fenKey(START_FEN) || this.game.startFen.split(' ')[0] === START_FEN.split(' ')[0]) {
+          title = "Hi! I'm your coach.";
+          lines.push(`Let's play. You're ${SIDE[side]}, so you go first. Drag a piece to move it, or tap it to see where it can go.`);
+          tip = 'A good first move: push a middle pawn two squares, like e4 or d4.';
+        } else {
+          lines.push("Your move! Let's play from this position.");
+        }
+      } else {
+        const n = this.narration();
+        if (n) {
+          lines.push(n.text);
+          if (n.check) check = n.check;
+          if (n.alert) lines.push(n.alert);
+          if (!n.check && !n.alert) lines.push('Your move!');
+        } else lines.push('Your move!');
+      }
+      if (this.hint && this.hint.fen === fen) {
+        const best = this.bestHere();
+        const h = best ? hintFor(fen, best, this.hint.step) : null;
+        hintText = h ? h.text : "Give me a second, I'm still looking at the board.";
+      }
+      const step = this.hint && this.hint.fen === fen ? this.hint.step : 0;
+      const hintLabel = step === 0 ? 'Hint' : step === 1 ? 'Another hint' : step === 2 ? 'Show me the move' : 'Hint shown';
+      actions = `<button type="button" class="primary" data-act="hint"${step >= 3 ? ' disabled' : ''}>${svgIcon(ICON.bulb, 17)}${hintLabel}</button>${takeBackBtn}`;
+    }
+
+    card.classList.toggle('thinking', atEnd && !outcome && !mine && !paused);
+    card.dataset.state = outcome ? 'over' : paused ? 'paused' : mine ? 'you' : 'coach';
+    const youEl = this.q('.coach-you');
+    if (youEl.innerHTML !== you) youEl.innerHTML = you;
+    const say =
+      (title ? `<p class="say-title">${esc(title)}</p>` : '') +
+      lines.map((l) => `<p>${esc(l)}</p>`).join('') +
+      (check ? `<p class="say-check">${esc(check)}</p>` : '') +
+      (hintText ? `<p class="say-hint"><span class="label">Hint:</span> ${esc(hintText)}</p>` : '') +
+      (tip ? `<p class="say-tip"><span class="label">Tip:</span> ${esc(tip)}</p>` : '');
+    const sayEl = this.q('.coach-say');
+    if (sayEl.innerHTML !== say) sayEl.innerHTML = say;
+    const actEl = this.q('.coach-actions');
+    if (actEl.innerHTML !== actions) actEl.innerHTML = actions;
+  }
+
+  /** Arrows and rings for coach mode: the danger after a mistake, threats, the better move, hints. */
+  private coachDrawings(): { arrows: Arrow[]; marks: Mark[] } {
+    const arrows: Arrow[] = [];
+    const marks: Mark[] = [];
+    if (this.outcome() || this.game.cursor !== this.game.plies.length) return { arrows, marks };
+    const fen = this.game.fen;
+    const side = this.settings.side;
+    if (turnOf(fen) !== side) {
+      const p = this.pendingYou();
+      const note = p ? this.coachNotes.get(p.key) : undefined;
+      if (note?.danger && note.tone === 'bad') arrows.push({ ...note.danger, color: COLORS.them, width: 15, opacity: 0.95 });
+      return { arrows, marks };
+    }
+    const n = this.narration();
+    if (n?.danger) arrows.push({ ...n.danger, color: COLORS.them, width: 11, opacity: 0.75, dashed: true });
+    if (this.retry && this.retry.fen === fen) {
+      const m = parseUci(this.retry.uci);
+      arrows.push({ from: m.from, to: m.to, color: COLORS.engine, width: 15, opacity: 0.95 });
+    }
+    if (this.hint && this.hint.fen === fen) {
+      const best = this.bestHere();
+      const h = best ? hintFor(fen, best, this.hint.step) : null;
+      if (h?.arrow && best) {
+        const m = parseUci(best);
+        arrows.push({ from: m.from, to: m.to, color: COLORS.pick, width: 16, opacity: 0.95 });
+      } else if (h?.square) marks.push({ square: h.square, color: COLORS.pick });
+    }
+    return { arrows, marks };
   }
 
   /* ================= grading ================= */
@@ -1296,6 +1871,7 @@ export class App {
       this.renderGrades();
       if ((this.q('.dlg-settings') as HTMLDialogElement).open) this.renderBadgeCounts();
     } else this.renderLastMove();
+    if (this.isCoach()) this.coachTick();
   }
 
   private renderGrades() {
@@ -1486,7 +2062,7 @@ export class App {
 
   private saveGame() {
     try {
-      localStorage.setItem(GAME_KEY, JSON.stringify(this.game.save()));
+      localStorage.setItem(GAME_KEYS[this.settings.mode], JSON.stringify(this.game.save()));
     } catch {
       /* storage unavailable */
     }
@@ -1496,11 +2072,21 @@ export class App {
     const params = new URLSearchParams(location.search);
     const fen = params.get('fen');
     if (fen && validateFen(fen).ok) {
+      // A shared position opens in the calculator.
+      if (this.isCoach()) {
+        this.settings.mode = 'calc';
+        this.syncMode();
+      }
       this.game.reset(fen);
       return;
     }
+    this.loadGame();
+  }
+
+  /** The saved game for the current mode, or a fresh one. */
+  private loadGame() {
     try {
-      const raw = localStorage.getItem(GAME_KEY);
+      const raw = localStorage.getItem(GAME_KEYS[this.settings.mode]);
       if (raw && this.game.restore(JSON.parse(raw))) return;
     } catch {
       /* ignore */

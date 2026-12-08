@@ -447,12 +447,14 @@ button svg {
 
 .side-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 6px 10px;
 }
 .side-label {
   font-weight: 800;
+  white-space: nowrap;
 }
 .side-row + .side-row {
   margin-top: 8px;
@@ -1555,6 +1557,371 @@ select {
   }
 }
 
+/* ---------- modes: calculator / coach ---------- */
+
+.app[data-mode='coach'] .only-calc {
+  display: none !important;
+}
+.app:not([data-mode='coach']) .only-coach {
+  display: none !important;
+}
+.topbar .mode-tabs {
+  margin-left: 6px;
+}
+.seg button[data-mode] {
+  padding: 6px 14px;
+}
+.seg button.on[data-mode] {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+.panel-tabs {
+  display: none;
+}
+
+/* ---------- coach ---------- */
+
+.coach {
+  --great: #7fd18b;
+  --good: #b6d68a;
+  --okay: var(--accent);
+  --bad: var(--danger);
+}
+.coach-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.coach-face {
+  flex: none;
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  background-color: var(--board-light);
+  background-size: 78%;
+  background-position: center 60%;
+  background-repeat: no-repeat;
+  box-shadow: inset 0 -3px 0 rgba(0, 0, 0, 0.12);
+}
+.coach-id {
+  display: grid;
+  min-width: 0;
+}
+.coach-id h2 {
+  font-size: 17px;
+  font-weight: 900;
+  color: var(--text);
+}
+.coach-sub {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--faint);
+}
+.coach-dots {
+  margin-left: auto;
+  display: none;
+  gap: 4px;
+}
+.coach.thinking .coach-dots {
+  display: inline-flex;
+}
+.coach-dots i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted);
+  animation: dot 1s ease-in-out infinite;
+}
+.coach-dots i:nth-child(2) {
+  animation-delay: 0.15s;
+}
+.coach-dots i:nth-child(3) {
+  animation-delay: 0.3s;
+}
+@keyframes dot {
+  0%,
+  60%,
+  100% {
+    transform: translateY(0);
+    opacity: 0.45;
+  }
+  30% {
+    transform: translateY(-4px);
+    opacity: 1;
+  }
+}
+
+/* Your last move, and what the coach thought of it. */
+.cy {
+  --tone: var(--line);
+  margin-top: 10px;
+  padding: 9px 11px 10px;
+  border-radius: 12px;
+  background: var(--panel-2);
+  border-left: 4px solid var(--tone);
+}
+.cy[data-tone='great'] {
+  --tone: var(--great);
+}
+.cy[data-tone='good'] {
+  --tone: var(--good);
+}
+.cy[data-tone='okay'] {
+  --tone: var(--okay);
+}
+.cy[data-tone='bad'] {
+  --tone: var(--bad);
+}
+.cy p {
+  margin: 0;
+}
+.cy-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 700;
+  font-size: 13.5px;
+}
+.cy-head .who {
+  color: var(--muted);
+}
+.cy-head .san {
+  font-weight: 900;
+}
+.cy-title {
+  margin-top: 4px !important;
+  font-size: 16px;
+  font-weight: 900;
+  color: var(--tone);
+  line-height: 1.25;
+}
+.cy.wait .cy-text,
+.cy-text {
+  margin-top: 2px !important;
+  font-size: 13.5px;
+}
+.cy.wait .cy-text {
+  color: var(--faint);
+  font-weight: 700;
+}
+.cy-better,
+.cy-tip {
+  margin-top: 6px !important;
+  font-size: 13px;
+  color: var(--muted);
+}
+.cy .label,
+.coach-say .label {
+  font-weight: 900;
+}
+.cy-better .label {
+  color: #5fd0b8;
+}
+.cy-better b .san {
+  color: var(--text);
+}
+.cy-tip .label {
+  color: var(--accent);
+}
+
+/* What the coach says now: a speech bubble pointing at its face. */
+.coach-say {
+  position: relative;
+  margin-top: 14px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--ivory);
+  color: #2b2925;
+  font-size: 14px;
+  font-weight: 600;
+}
+.coach-say::before {
+  content: '';
+  position: absolute;
+  top: -8px;
+  left: 14px;
+  width: 16px;
+  height: 9px;
+  background: var(--ivory);
+  clip-path: polygon(0 100%, 35% 0, 100% 100%);
+}
+.coach-say:empty {
+  display: none;
+}
+.coach-say p {
+  margin: 0;
+}
+.coach-say p + p {
+  margin-top: 5px;
+}
+.say-title {
+  font-size: 16px;
+  font-weight: 900;
+}
+.say-check {
+  padding: 6px 9px;
+  border-radius: 9px;
+  background: #fde3df;
+  color: #9c2a1f;
+  font-weight: 800;
+}
+.say-hint {
+  padding: 6px 9px;
+  border-radius: 9px;
+  background: #fdecc8;
+  color: #6a4300;
+}
+.say-hint .label {
+  color: #a35f00;
+}
+.say-tip {
+  color: #6b645b;
+  font-size: 13px;
+}
+.say-tip .label {
+  color: #a35f00;
+}
+.coach-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 11px;
+}
+.coach-actions:empty {
+  display: none;
+}
+.coach-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.coach-level {
+  margin-top: 8px;
+}
+.coach-level .side-row {
+  align-items: baseline;
+}
+.coach-level-name {
+  font-weight: 900;
+  color: var(--accent);
+}
+.coach-level .range {
+  width: 100%;
+  margin: 6px 0 3px;
+}
+.coach-level-blurb {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--faint);
+}
+
+/* ---------- beginner's corner ---------- */
+
+.learn summary {
+  cursor: pointer;
+  font-weight: 900;
+  font-size: 15px;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.learn summary::-webkit-details-marker {
+  display: none;
+}
+.learn summary::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-right: 2px solid var(--accent);
+  border-bottom: 2px solid var(--accent);
+  transform: rotate(-45deg);
+  transition: transform 0.15s;
+}
+.learn[open] summary::before {
+  transform: rotate(45deg) translate(-2px, -1px);
+}
+.learn-body {
+  font-size: 13.5px;
+  color: var(--muted);
+}
+.learn-body h3 {
+  margin: 14px 0 5px;
+  font-size: 14px;
+  color: var(--text);
+}
+.learn-body p {
+  margin: 4px 0;
+}
+.learn-body b {
+  color: var(--text);
+}
+.terms {
+  margin: 6px 0 0;
+  display: grid;
+  gap: 5px;
+}
+.terms div {
+  display: grid;
+  grid-template-columns: 86px 1fr;
+  gap: 8px;
+}
+.terms dt {
+  font-weight: 900;
+  color: var(--text);
+}
+.terms dd {
+  margin: 0;
+}
+.values {
+  list-style: none;
+  margin: 6px 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 6px;
+}
+.values li {
+  display: grid;
+  justify-items: center;
+  padding: 6px 2px 5px;
+  border-radius: 11px;
+  background: var(--panel-2);
+}
+.values .fig {
+  width: 30px;
+  height: 30px;
+}
+.values b {
+  font-size: 17px;
+  font-weight: 900;
+  line-height: 1.1;
+}
+.values span:last-child {
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.habits {
+  margin: 4px 0;
+  padding-left: 20px;
+}
+.habits li + li {
+  margin-top: 2px;
+}
+.practice {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px;
+  margin-top: 8px;
+}
+.practice button {
+  text-align: left;
+  font-size: 13px;
+  padding: 9px 10px;
+}
+
 /* ---------- narrow screens ---------- */
 
 @media (max-width: 900px) {
@@ -1613,6 +1980,16 @@ select {
   .top-link {
     margin-left: auto;
   }
+  .topbar .mode-tabs {
+    margin-left: 0;
+  }
+  .seg button[data-mode] {
+    padding: 6px 11px;
+  }
+  /* Room for the mode switch: the logo alone says where you are. */
+  .brand span {
+    display: none;
+  }
   .hero {
     font-size: 40px;
   }
@@ -1640,6 +2017,16 @@ select {
 .app.embed .topbar,
 .app.embed .lines {
   display: none;
+}
+.app.embed .panel-tabs {
+  display: block;
+}
+.app.embed .panel-tabs .seg {
+  display: flex;
+}
+.app.embed .panel-tabs button {
+  flex: 1;
+  justify-content: center;
 }
 .app.embed .layout {
   grid-template-columns: 1fr;
@@ -1732,6 +2119,10 @@ select {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .coach-dots i {
+    animation: none;
+    opacity: 0.8;
+  }
   .cb-piece,
   .evalbar-fill {
     transition: none !important;
@@ -1743,5 +2134,20 @@ select {
   }
   button:active:not(:disabled) {
     transform: none;
+  }
+}
+
+@media (max-width: 400px) {
+  .top-link {
+    padding: 6px 10px;
+    font-size: 13px;
+  }
+}
+@media (max-width: 360px) {
+  .top-link {
+    display: none;
+  }
+  .topbar .icon-btn {
+    margin-left: auto;
   }
 }

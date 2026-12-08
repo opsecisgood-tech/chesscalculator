@@ -6,6 +6,8 @@ export type ArrowMode = 'best' | 'lines' | 'off';
 export type Side = 'w' | 'b';
 /** 'standard' is the usual board (chess.com); 'mirrored' shows the files h…a, so the king and queen trade places (Duolingo). */
 export type BoardLayout = 'standard' | 'mirrored';
+/** 'calc' helps with a game played elsewhere; 'coach' is a game against the built-in coach. */
+export type AppMode = 'calc' | 'coach';
 
 export interface Settings {
   elo: number;
@@ -25,6 +27,13 @@ export interface Settings {
   orientation: Side;
   layout: BoardLayout;
   animation: boolean;
+  mode: AppMode;
+  /** Coach strength, 0 (brand new) … 4 (tough). */
+  coachLevel: number;
+  /** Stop the game after a big mistake so it can be taken back. */
+  coachPause: boolean;
+  /** Point out threats against you and chances you have. */
+  coachWarn: boolean;
 }
 
 export const DEFAULTS: Settings = {
@@ -42,6 +51,10 @@ export const DEFAULTS: Settings = {
   orientation: 'w',
   layout: 'standard',
   animation: true,
+  mode: 'calc',
+  coachLevel: 1,
+  coachPause: true,
+  coachWarn: true,
 };
 
 const KEY = 'chesscalc:settings:v1';
@@ -60,6 +73,8 @@ export function loadSettings(): Settings {
       delete saved.suggestFor;
       const s = { ...DEFAULTS, ...saved } as Settings;
       if (s.layout !== 'mirrored') s.layout = 'standard';
+      if (s.mode !== 'coach') s.mode = 'calc';
+      s.coachLevel = Math.max(0, Math.min(4, Math.round(Number(s.coachLevel)) || 0));
       s.generosity = Math.max(0, Math.min(100, Number(s.generosity) || 0));
       return s;
     }

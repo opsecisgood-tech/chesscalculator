@@ -92,6 +92,7 @@ export class Board {
   private engineArrows: Arrow[] = [];
   private userArrows: Arrow[] = [];
   private userMarks: Mark[] = [];
+  private engineMarks: Mark[] = [];
   /** Badges on squares, by slot: 'grade' for the last move, 'result-w' / 'result-b' for the kings. */
   private badges = new Map<string, { square: Square; html: string }>();
   private noAnim: HTMLDivElement | null = null;
@@ -292,6 +293,12 @@ export class Board {
     this.drawArrows();
   }
 
+  /** Rings drawn by the app (e.g. a hint pointing at a piece). */
+  setEngineMarks(marks: Mark[]) {
+    this.engineMarks = marks;
+    this.drawArrows();
+  }
+
   clearUserDrawings() {
     if (!this.userArrows.length && !this.userMarks.length) return;
     this.userArrows = [];
@@ -401,7 +408,7 @@ export class Board {
 
   private drawArrows() {
     let html = '';
-    for (const m of this.userMarks) {
+    for (const m of [...this.engineMarks, ...this.userMarks]) {
       const [x, y] = this.xy(m.square);
       html += `<circle cx="${x * 100 + 50}" cy="${y * 100 + 50}" r="44" fill="none" stroke="${m.color}" stroke-width="7" opacity=".85"/>`;
     }

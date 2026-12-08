@@ -6,11 +6,14 @@ Pick the color you're playing, then make the moves on the board. A banner above 
 
 Want something other than a fresh game? **Edit board** lets you add, move and remove pieces, or start from an opening or endgame.
 
+New to chess? Switch to **Coach** and play against a friendly opponent that explains, in plain words, what each of your moves did and what would have been better.
+
 Everything runs in your browser. The engine is Stockfish 19 compiled to WebAssembly, so no server is involved and nothing leaves your device.
 
 ## Features
 
 - **Your side, your turn.** Choose White or Black; your pieces go at the bottom. Choose who goes first, you or your opponent (New game remembers it). The turn banner turns white or black with the side to move, and shows "You won!", "You lost" or "It's a draw" when the game ends. Your opponent's best move stays hidden unless you peek.
+- **Coach mode.** A free practice opponent at five levels, from Brand new (it leaves pieces hanging for you to find) to Tough. After each of your moves it tells you what happened in simple terms: a piece you left unprotected, a free piece you missed, a checkmate you could have played or allowed, or praise for a good habit. Its own moves come with warnings about threats against you and chances you have. It pauses after big mistakes so you can try again, gives hints in three steps, and explains check, checkmate and stalemate. A beginner's corner covers piece values, good habits and six checkmate practice positions. Everything runs in your browser.
 - **Board layout.** Switch between **Chess.com** (the usual board) and **Duolingo** (the board mirrored left to right, so the king and queen trade places). It's the same game either way: the engine, the moves and the grades don't change, and the choice is remembered.
 - **Edit board.** Spare pieces sit above and below the board: drag one onto a square, or tap it and then tap squares. Drag pieces around or off the board, tap one and tap where it goes, or use the bin. Pick who moves next, or start from presets (starting position, just the kings, six openings, four endgames). Castling rights follow the pieces automatically.
 - **Interactive board.** Drag and drop or click to move, with legal-move hints, animated moves, a promotion picker and move sounds. Right-click and drag to draw your own arrows; right-click a square to circle it. Shift, Alt and Ctrl change the color.
