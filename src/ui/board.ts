@@ -72,6 +72,17 @@ interface Drag {
   wasSelected: boolean;
 }
 
+/** A five-pointed star centred on (cx, cy). */
+function starPath(cx: number, cy: number, r: number): string {
+  const pts: string[] = [];
+  for (let i = 0; i < 10; i++) {
+    const a = (Math.PI / 5) * i - Math.PI / 2;
+    const rr = i % 2 ? r * 0.45 : r;
+    pts.push(`${(cx + rr * Math.cos(a)).toFixed(1)} ${(cy + rr * Math.sin(a)).toFixed(1)}`);
+  }
+  return `M${pts.join('L')}Z`;
+}
+
 export class Board {
   readonly el: HTMLDivElement;
   private squaresEl: HTMLDivElement;
@@ -93,6 +104,8 @@ export class Board {
   private userArrows: Arrow[] = [];
   private userMarks: Mark[] = [];
   private engineMarks: Mark[] = [];
+  /** Stars to collect (lessons). */
+  private targets: Square[] = [];
   /** Badges on squares, by slot: 'grade' for the last move, 'result-w' / 'result-b' for the kings. */
   private badges = new Map<string, { square: Square; html: string }>();
   private noAnim: HTMLDivElement | null = null;
@@ -299,6 +312,12 @@ export class Board {
     this.drawArrows();
   }
 
+  /** Stars on squares, for the lessons' "collect the stars" exercises. */
+  setTargets(squares: Square[]) {
+    this.targets = squares;
+    this.drawArrows();
+  }
+
   clearUserDrawings() {
     if (!this.userArrows.length && !this.userMarks.length) return;
     this.userArrows = [];
@@ -408,6 +427,14 @@ export class Board {
 
   private drawArrows() {
     let html = '';
+    for (const t of this.targets) {
+      const [x, y] = this.xy(t);
+      // On an empty square the star fills it; on a piece to capture it sits in the corner.
+      const full = !this.pieces.has(t);
+      const cx = x * 100 + (full ? 50 : 24);
+      const cy = y * 100 + (full ? 50 : 24);
+      html += `<path class="cb-star${full ? '' : ' small'}" d="${starPath(cx, cy, full ? 30 : 19)}"/>`;
+    }
     for (const m of [...this.engineMarks, ...this.userMarks]) {
       const [x, y] = this.xy(m.square);
       html += `<circle cx="${x * 100 + 50}" cy="${y * 100 + 50}" r="44" fill="none" stroke="${m.color}" stroke-width="7" opacity=".85"/>`;

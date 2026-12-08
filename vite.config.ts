@@ -13,6 +13,7 @@ export default defineConfig({
     rollupOptions: {
       input: {
         main: resolve(root, 'index.html'),
+        coach: resolve(root, 'coach.html'),
         embed: resolve(root, 'embed.html'),
         bookmarklet: resolve(root, 'bookmarklet.html'),
       },

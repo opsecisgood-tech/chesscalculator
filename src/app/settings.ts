@@ -6,8 +6,6 @@ export type ArrowMode = 'best' | 'lines' | 'off';
 export type Side = 'w' | 'b';
 /** 'standard' is the usual board (chess.com); 'mirrored' shows the files h…a, so the king and queen trade places (Duolingo). */
 export type BoardLayout = 'standard' | 'mirrored';
-/** 'calc' helps with a game played elsewhere; 'coach' is a game against the built-in coach. */
-export type AppMode = 'calc' | 'coach';
 
 export interface Settings {
   elo: number;
@@ -27,7 +25,6 @@ export interface Settings {
   orientation: Side;
   layout: BoardLayout;
   animation: boolean;
-  mode: AppMode;
   /** Coach strength, 0 (brand new) … 4 (tough). */
   coachLevel: number;
   /** Stop the game after a big mistake so it can be taken back. */
@@ -51,7 +48,6 @@ export const DEFAULTS: Settings = {
   orientation: 'w',
   layout: 'standard',
   animation: true,
-  mode: 'calc',
   coachLevel: 1,
   coachPause: true,
   coachWarn: true,
@@ -63,7 +59,7 @@ export function loadSettings(): Settings {
   try {
     const raw = localStorage.getItem(KEY);
     if (raw) {
-      const saved = JSON.parse(raw) as Partial<Settings> & { theme?: string; pieces?: string; suggestFor?: string };
+      const saved = JSON.parse(raw) as Partial<Settings> & { theme?: string; pieces?: string; suggestFor?: string; mode?: string };
       // Settings saved before piece sets existed hold the old default board; let the new look apply.
       if (!('pieces' in saved) && !('side' in saved)) delete saved.theme;
       if (!['green', 'walnut', 'slate'].includes(saved.theme ?? '')) delete saved.theme;
@@ -71,9 +67,10 @@ export function loadSettings(): Settings {
       if (!('side' in saved) && (saved.suggestFor === 'w' || saved.suggestFor === 'b')) saved.side = saved.suggestFor;
       delete saved.pieces;
       delete saved.suggestFor;
+      // The calculator and the coach used to share a page with a mode switch; now each has its own page.
+      delete saved.mode;
       const s = { ...DEFAULTS, ...saved } as Settings;
       if (s.layout !== 'mirrored') s.layout = 'standard';
-      if (s.mode !== 'coach') s.mode = 'calc';
       s.coachLevel = Math.max(0, Math.min(4, Math.round(Number(s.coachLevel)) || 0));
       s.generosity = Math.max(0, Math.min(100, Number(s.generosity) || 0));
       return s;

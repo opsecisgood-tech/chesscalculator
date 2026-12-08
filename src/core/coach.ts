@@ -287,7 +287,12 @@ export interface CoachNote {
   tip?: string;
   /** Worth stopping the game for, so the player can take the move back. */
   pause: boolean;
+  /** For mistakes: the skill it shows you need, so the coach can suggest a lesson. */
+  skill?: Skill;
 }
+
+/** Skills the coach watches for in your games; each one maps to lessons. */
+export type Skill = 'mate' | 'mate-danger' | 'safety' | 'defend' | 'captures' | 'opening' | 'tactics';
 
 const SERIOUS = new Set<Grade>(['mistake', 'blunder', 'miss']);
 const BAD = new Set<Grade>(['inaccuracy', 'mistake', 'blunder', 'miss']);
@@ -329,6 +334,7 @@ export function coachFeedback(input: CoachInput): CoachNote | null {
       better,
       tip: "Before each move, ask: after this, can my opponent give a check my king can't escape?",
       pause: true,
+      skill: 'mate-danger',
     };
   }
   // Missing your own mate in one.
@@ -341,6 +347,7 @@ export function coachFeedback(input: CoachInput): CoachNote | null {
       better: { uci: uciOf(myMate), san: myMate.san, why: 'It puts my king in check with nowhere to go.' },
       tip: 'Look at every check you can give. Sometimes one of them is checkmate!',
       pause: true,
+      skill: 'mate',
     };
   }
 
@@ -372,6 +379,7 @@ export function coachFeedback(input: CoachInput): CoachNote | null {
           better,
           tip,
           pause: serious,
+          skill: 'safety',
         };
       }
       const wasThreatened = threatsBy(fenBefore, opp).some((t) => !t.mate && t.move.to === sq);
@@ -384,6 +392,7 @@ export function coachFeedback(input: CoachInput): CoachNote | null {
           better,
           tip: 'When a piece is attacked, you can move it away, protect it with another piece, or block the attack.',
           pause: serious,
+          skill: 'defend',
         };
       }
       const wasGuard = chess.attackers(sq, me).includes(m.from);
@@ -397,6 +406,7 @@ export function coachFeedback(input: CoachInput): CoachNote | null {
         better,
         tip,
         pause: serious,
+        skill: 'defend',
       };
     }
     // A free piece you didn't take.
@@ -410,6 +420,7 @@ export function coachFeedback(input: CoachInput): CoachNote | null {
         better: { uci: uciOf(missed.move), san: missed.move.san, why: simpleWhy(fenBefore, uciOf(missed.move)).text },
         tip: 'Every move, look at what you can capture. Free pieces add up fast!',
         pause: serious,
+        skill: 'captures',
       };
     }
     // Anything else: say what the coach can do now.
@@ -433,6 +444,7 @@ export function coachFeedback(input: CoachInput): CoachNote | null {
       danger: serious && reply ? { from: reply.from, to: reply.to } : undefined,
       better,
       pause: serious,
+      skill: serious ? (chess.moveNumber() <= 10 ? 'opening' : 'tactics') : undefined,
     };
   }
 

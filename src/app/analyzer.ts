@@ -102,6 +102,14 @@ export class Analyzer {
       });
   }
 
+  /** Stops all work, background grading included, until the next setFocus (the Courses view uses the engine). */
+  suspend() {
+    this.generation++;
+    this.reviewQueue = [];
+    this.focusRunning = false;
+    this.engine.stop();
+  }
+
   /** Stops thinking about the focused position (used by "Stop" in unlimited mode). */
   stop() {
     this.engine.stop();

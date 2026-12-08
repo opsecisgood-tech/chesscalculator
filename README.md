@@ -6,14 +6,16 @@ Pick the color you're playing, then make the moves on the board. A banner above 
 
 Want something other than a fresh game? **Edit board** lets you add, move and remove pieces, or start from an opening or endgame.
 
-New to chess? Switch to **Coach** and play against a friendly opponent that explains, in plain words, what each of your moves did and what would have been better.
+New to chess? Open the **Coach** page (`coach.html`, the **Courses** and **Play coach** tabs at the top). Courses teach you step by step with exercises on the board. Play coach is a friendly opponent that explains, in plain words, what each of your moves did and what would have been better. The calculator, the courses and the coach each have their own link, so you can keep them open in separate browser tabs.
 
 Everything runs in your browser. The engine is Stockfish 19 compiled to WebAssembly, so no server is involved and nothing leaves your device.
 
 ## Features
 
 - **Your side, your turn.** Choose White or Black; your pieces go at the bottom. Choose who goes first, you or your opponent (New game remembers it). The turn banner turns white or black with the side to move, and shows "You won!", "You lost" or "It's a draw" when the game ends. Your opponent's best move stays hidden unless you peek.
-- **Coach mode.** A free practice opponent at five levels, from Brand new (it leaves pieces hanging for you to find) to Tough. After each of your moves it tells you what happened in simple terms: a piece you left unprotected, a free piece you missed, a checkmate you could have played or allowed, or praise for a good habit. Its own moves come with warnings about threats against you and chances you have. It pauses after big mistakes so you can try again, gives hints in three steps, and explains check, checkmate and stalemate. A beginner's corner covers piece values, good habits and six checkmate practice positions. Everything runs in your browser.
+- **Courses 1–6.** Short lessons with exercises you play on the board: 1. How the pieces move (collect stars with each piece), 2. Capturing (pawns capture diagonally, piece values, free pieces), 3. Defending your pieces (spot the attack, move away, protect, block, three ways out of check), 4. Check and checkmate (mate in one, famous mates, stalemate, then checkmate a king that runs away with two rooks, a queen or a rook), 5. Openings (center, develop, castle, mistakes to avoid, the Italian Game, and a move the engine judges), 6. Tactics (fork, pin, skewer, double attack). Wrong moves get a reason ("That's check, but my king can escape to b8"), hints come in steps, and each lesson earns one to three stars.
+- **A tutor that adapts.** The coach keeps count of the kinds of mistakes you make in games (leaving pieces unprotected, missing free pieces, missing or allowing checkmate, opening blunders) and recommends the lesson for your weakest spot, on the course map and after a game. After three wins in a row it offers a stronger coach; after three losses, an easier one. It's all rules plus Stockfish in your browser: no AI service, account or server. Progress is saved on your device.
+- **Play coach.** A free practice opponent at five levels, from Brand new (it leaves pieces hanging for you to find) to Tough. After each of your moves it tells you what happened in simple terms: a piece you left unprotected, a free piece you missed, a checkmate you could have played or allowed, or praise for a good habit. Its own moves come with warnings about threats against you and chances you have. It pauses after big mistakes so you can try again, gives hints in three steps, and explains check, checkmate and stalemate. A beginner's corner covers piece values, good habits and six checkmate practice positions. Everything runs in your browser.
 - **Board layout.** Switch between **Chess.com** (the usual board) and **Duolingo** (the board mirrored left to right, so the king and queen trade places). It's the same game either way: the engine, the moves and the grades don't change, and the choice is remembered.
 - **Edit board.** Spare pieces sit above and below the board: drag one onto a square, or tap it and then tap squares. Drag pieces around or off the board, tap one and tap where it goes, or use the bin. Pick who moves next, or start from presets (starting position, just the kings, six openings, four endgames). Castling rights follow the pieces automatically.
 - **Interactive board.** Drag and drop or click to move, with legal-move hints, animated moves, a promotion picker and move sounds. Right-click and drag to draw your own arrows; right-click a square to circle it. Shift, Alt and Ctrl change the color.
@@ -41,7 +43,7 @@ Open the address Vite prints, usually http://localhost:5173.
 Other scripts:
 
 ```bash
-npm test          # unit tests for explanations, grading, Elo model, openings
+npm test          # unit tests: explanations, grading, Elo model, openings, coach, every lesson exercise
 npm run build     # production build in dist/
 npm run preview   # serve dist/ locally
 ```
@@ -54,7 +56,7 @@ npm run preview   # serve dist/ locally
 
 ## The bookmarklet
 
-Open `bookmarklet.html` on the deployed site (the **Bookmarklet** link at the top of the app) and drag the gold button to your bookmarks bar. Clicking the bookmark on any page opens a small Chess Calculator window:
+Open `bookmarklet.html` on the deployed site (the **Bookmarklet** link at the top of the calculator, or at the bottom on a phone) and drag the gold button to your bookmarks bar. Clicking the bookmark on any page opens a small Chess Calculator window:
 
 - drag the title bar to move it
 - use **−** and **+**, or drag the bottom-right corner, to scale it down or up

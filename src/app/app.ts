@@ -3,7 +3,8 @@ import { Chess, validateFen, type PieceSymbol, type Square } from 'chess.js';
 import { Engine, type EngineLine } from '../engine/engine';
 import { Analyzer, legalCount, type PositionResult } from './analyzer';
 import { Editor } from './editor';
-import { loadSettings, saveSettings, type AppMode, type BoardLayout, type Settings, type Side } from './settings';
+import { LessonPlayer } from './lessons-ui';
+import { loadSettings, saveSettings, type BoardLayout, type Settings, type Side } from './settings';
 import { Game, type Ply } from '../core/game';
 import { SIDE, fenKey, formatLine, other, parseUci, pvToSan, START_FEN, turnOf, withTurn } from '../core/chessutil';
 import {
@@ -18,6 +19,8 @@ import {
   type CoachNote,
   type Narration,
 } from '../core/coach';
+import { SLIP_LIMIT, SKILL_LESSONS, emptyProgress, levelAdvice, parseProgress, recommend, recordGame, recordSlip, type Progress } from '../core/tutor';
+import { findLesson } from '../core/lessons';
 import { ELO_MAX, ELO_MIN, THINK_TIMES, candidateCount, levelName, pickMove, type Pick } from '../core/elo';
 import { formatScore, lineScore, negate, toWhite, type Score } from '../core/evaluation';
 import { describeReply, explainMove, type Explanation, type ReasonKind } from '../core/explain';
@@ -32,10 +35,14 @@ import { esc, figurine } from '../ui/notation';
 import { playSound } from '../ui/sound';
 
 export type Mode = 'full' | 'embed';
+/** The calculator (index.html) or the coach (coach.html, with its Courses and Play views). */
+export type Page = 'calc' | 'coach';
+type View = 'learn' | 'play';
 
-/** Each mode keeps its own game, so switching back and forth loses nothing. */
-const GAME_KEYS: Record<AppMode, string> = { calc: 'chesscalc:game:v1', coach: 'chesscalc:coach-game:v1' };
+/** Each page keeps its own game. */
+const GAME_KEYS: Record<Page, string> = { calc: 'chesscalc:game:v1', coach: 'chesscalc:coach-game:v1' };
 const LEARN_KEY = 'chesscalc:learn-closed';
+const PROGRESS_KEY = 'chesscalc:progress:v1';
 
 const COLORS = {
   pick: '#f4a531',
@@ -185,14 +192,23 @@ export class App {
   /** After taking a mistake back: the better move, shown on that position. */
   private retry: { fen: string; uci: string; san: string; why: string } | null = null;
   private narrated: { key: string; value: Narration | null } | null = null;
+  /** Coach page: the Courses view or the game against the coach. */
+  private view: View = 'play';
+  private lessons: LessonPlayer | null = null;
+  private progress: Progress = emptyProgress();
+  /** The finished coach game already counted in the progress. */
+  private countedGame = '';
 
   constructor(
     root: HTMLElement,
     private mode: Mode,
     engineBase: string,
+    private page: Page = 'calc',
   ) {
     this.root = root;
     this.settings = loadSettings();
+    this.progress = this.loadProgress();
+    if (page === 'coach') this.view = location.hash === '#play' ? 'play' : 'learn';
     applyPieces();
     setBadgeStyle(this.settings.badges);
     this.engine = new Engine(engineBase);
@@ -203,7 +219,12 @@ export class App {
     this.engine.onStatus = (s, detail) => this.showEngineStatus(s, detail);
     this.analyzer.onFocusUpdate = (r) => this.onAnalysis(r);
     this.analyzer.onCacheUpdate = () => this.updateGrades();
-    this.refresh({ animate: false });
+    if (this.inLearn()) {
+      if (location.hash !== '#learn') history.replaceState(null, '', '#learn');
+      this.board.setOrientation('w');
+      this.lessons!.show();
+      this.renderTurn();
+    } else this.refresh({ animate: false });
   }
 
   /* ================= layout ================= */
@@ -215,9 +236,9 @@ export class App {
     this.root.innerHTML = `
       <header class="topbar">
         <a class="brand" href="./" aria-label="Chess Calculator home">${BRAND_SVG}<span>Chess Calculator</span></a>
-        ${this.modeTabsHtml()}
+        ${this.pageTabsHtml()}
         <span class="engine-state" data-state="loading" role="status">Starting Stockfish…</span>
-        <a class="top-link" href="./bookmarklet.html">Bookmarklet</a>
+        <a class="top-link only-calc" href="./bookmarklet.html">Bookmarklet</a>
         <button type="button" class="icon-btn" data-act="settings" title="Settings" aria-label="Settings">${svgIcon(ICON.gear)}</button>
       </header>
       <main class="layout">
@@ -233,7 +254,7 @@ export class App {
             <div class="board-slot"></div>
           </div>
           <div class="tray tray-bottom" role="toolbar" aria-label="Pieces to add"></div>
-          <div class="controls" role="toolbar" aria-label="Board controls">
+          <div class="controls only-play" role="toolbar" aria-label="Board controls">
             <button type="button" data-act="flip" title="Flip the board (F)" aria-label="Flip the board">${svgIcon(ICON.flip)}</button>
             <span class="controls-gap"></span>
             <button type="button" data-act="start" title="Go to the start (Home)" aria-label="Go to the start">${svgIcon(ICON.start)}</button>
@@ -245,8 +266,8 @@ export class App {
           </div>
         </section>
         <aside class="panel">
-          <div class="panel-tabs">${this.modeTabsHtml()}</div>
-          <section class="card coach only-coach" aria-live="polite">
+          ${this.page === 'coach' ? '<section class="card lessons only-learn"></section>' : ''}
+          <section class="card coach only-coach only-play" aria-live="polite">
             <div class="coach-head">
               <span class="coach-face" aria-hidden="true"></span>
               <div class="coach-id"><h2>Coach</h2><span class="coach-sub"></span></div>
@@ -256,7 +277,7 @@ export class App {
             <div class="coach-say"></div>
             <div class="coach-actions"></div>
           </section>
-          <section class="card game">
+          <section class="card game only-play">
             <div class="side-row">
               <span class="side-label" id="side-label">I'm playing</span>
               <div class="seg" role="radiogroup" aria-labelledby="side-label">
@@ -313,7 +334,7 @@ export class App {
             <input id="elo" class="range" type="range" min="${ELO_MIN}" max="${ELO_MAX}" step="50" value="${s.elo}" aria-describedby="level-name">
             <div class="level-scale" aria-hidden="true"><span>${ELO_MIN}</span><span id="level-name" class="level-name"></span><span>${ELO_MAX}</span></div>
           </section>
-          <section class="card moves">
+          <section class="card moves only-play">
             <div class="moves-head"><h2>Moves</h2><span class="opening"></span></div>
             <div class="accuracy"></div>
             <ol class="move-list"></ol>
@@ -322,9 +343,10 @@ export class App {
             <summary>Engine lines</summary>
             <ol class="line-list"></ol>
           </details>
-          <div class="panel-foot">
+          <div class="panel-foot only-play">
             <button type="button" class="ghost" data-act="io">Import / export</button>
             <button type="button" class="ghost" data-act="settings">Settings</button>
+            <a class="ghost-btn foot-link only-calc" href="./bookmarklet.html">Bookmarklet</a>
           </div>
         </aside>
       </main>
@@ -334,12 +356,25 @@ export class App {
     this.board = new Board(this.q('.board-slot'), {
       orientation: s.orientation,
       mirrored: s.layout === 'mirrored',
-      dests: (from) => (this.editor ? this.editor.dests() : this.dests(from)),
-      onMove: (from, to, promo) => this.onBoardMove(from, to, promo),
+      dests: (from) => (this.inLearn() ? this.lessons!.dests(from) : this.editor ? this.editor.dests() : this.dests(from)),
+      onMove: (from, to, promo) => (this.inLearn() ? this.lessons!.move(from, to, promo) : this.onBoardMove(from, to, promo)),
       onSquareTap: (sq) => (this.editor ? this.editor.tap(sq) : false),
       onFreeMove: (from, to) => this.editor?.freeMove(from, to),
     });
     this.board.animationMs = s.animation ? 200 : 0;
+    if (this.page === 'coach') {
+      this.lessons = new LessonPlayer(this.q('.lessons'), {
+        board: this.board,
+        sound: (kind) => {
+          if (this.settings.sound) playSound(kind);
+        },
+        bestMove: (fen, ms) => this.engineBest(fen, ms),
+        judge: (fen, uci) => this.engineJudge(fen, uci),
+        progress: () => this.progress,
+        saveProgress: (p) => this.saveProgress(p),
+        changed: () => this.renderTurn(),
+      });
+    }
     this.updateLevelLabel();
     this.updateCoachLevel();
     this.syncMode();
@@ -347,11 +382,16 @@ export class App {
     this.syncLayout();
   }
 
-  private modeTabsHtml(): string {
-    return `<div class="seg mode-tabs" role="radiogroup" aria-label="Mode">
-      <button type="button" role="radio" data-act="mode" data-mode="calc" title="Get the best move for a game you're playing somewhere else">Calculator</button>
-      <button type="button" role="radio" data-act="mode" data-mode="coach" title="Play against the coach and learn as you go">Coach</button>
-    </div>`;
+  /** Links between the pages: each one can also open in its own browser tab. */
+  private pageTabsHtml(): string {
+    if (this.mode === 'embed') return '';
+    const tab = (id: string, href: string, label: string, title: string) =>
+      `<a class="page-tab" data-tab="${id}" href="${href}" title="${title}">${label}</a>`;
+    return `<nav class="seg page-tabs" aria-label="Pages">
+      ${tab('calc', './', 'Calculator', "Get the best move for a game you're playing somewhere else")}
+      ${tab('learn', './coach.html#learn', 'Courses', 'Lessons from how the pieces move to winning tricks')}
+      ${tab('play', './coach.html#play', 'Play<span class="tab-extra"> coach</span>', 'Play against the coach and learn as you go')}
+    </nav>`;
   }
 
   /** The beginner's corner in coach mode: the rules that matter, piece values, habits, practice. */
@@ -370,9 +410,10 @@ export class App {
       ['wq', 9, 'Queen'],
     ];
     return `
-          <details class="card learn only-coach"${closed ? '' : ' open'}>
+          <details class="card learn only-coach only-play"${closed ? '' : ' open'}>
             <summary>New to chess? Start here</summary>
             <div class="learn-body">
+              <p class="learn-courses">Want step-by-step lessons with exercises? <a href="#learn">Open the Courses</a></p>
               <h3>How you win</h3>
               <p>Attack the other king so it can't escape. That's <b>checkmate</b>, and it wins the game.</p>
               <dl class="terms">
@@ -500,8 +541,14 @@ export class App {
           if (this.isCoach()) this.coachTakeBack();
           else if (this.game.takeBack()) this.refresh({ animate: true });
           break;
-        case 'mode':
-          this.setMode(btn.dataset.mode as AppMode);
+        case 'lx':
+          this.lessons?.act(btn.dataset.lxAct!);
+          break;
+        case 'open-lesson':
+          this.openLesson(btn.dataset.id!);
+          break;
+        case 'level-step':
+          this.stepLevel(Number(btn.dataset.step));
           break;
         case 'hint':
           this.nextHint();
@@ -711,7 +758,7 @@ export class App {
 
     document.addEventListener('keydown', (e) => {
       const t = e.target as HTMLElement;
-      if (t.closest('input, textarea, select, dialog[open]') || this.editor) return;
+      if (t.closest('input, textarea, select, dialog[open]') || this.editor || this.inLearn()) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       switch (e.key) {
         case 'ArrowLeft':
@@ -738,6 +785,10 @@ export class App {
       }
       e.preventDefault();
     });
+
+    if (this.page === 'coach') {
+      window.addEventListener('hashchange', () => this.setView(location.hash === '#play' ? 'play' : 'learn'));
+    }
 
     if (this.mode === 'embed' && window.parent !== window) {
       const post = () =>
@@ -1033,6 +1084,7 @@ export class App {
   }
 
   private refresh(o: { animate?: boolean; analyze?: boolean } = {}) {
+    if (this.inLearn()) return;
     const fen = this.game.fen;
     if (this.retry && this.retry.fen !== fen) this.retry = null;
     const chess = new Chess(fen);
@@ -1058,6 +1110,7 @@ export class App {
 
   /** Crown, mate and draw badges on the kings once the game is over. */
   private renderResult() {
+    if (this.inLearn()) return;
     const marks = this.editor ? [] : resultMarks(this.game.fen, this.outcome());
     for (const color of ['w', 'b'] as const) {
       const m = marks.find((r) => r.color === color);
@@ -1087,7 +1140,15 @@ export class App {
     let title: string;
     let sub = '';
     let actions = '';
-    if (this.editor) {
+    this.root.dataset.lesson = this.inLearn() ? this.lessons!.state() : '';
+    if (this.inLearn()) {
+      const b = this.lessons!.banner();
+      who = b.tone;
+      color = b.tone === 'edit' || b.tone === 'lost' ? 'n' : 'w';
+      title = b.title;
+      sub = b.sub;
+      if (b.action) actions = `<button type="button" class="primary" data-act="lx" data-lx-act="${b.action.lx}">${b.action.label}</button>`;
+    } else if (this.editor) {
       who = 'edit';
       color = 'n';
       title = 'Editing the board';
@@ -1152,7 +1213,7 @@ export class App {
   /* ================= analysis ================= */
 
   private startAnalysis() {
-    if (this.editor) return;
+    if (this.editor || this.inLearn()) return;
     const fen = this.game.fen;
     this.current = null;
     this.pick = null;
@@ -1181,7 +1242,7 @@ export class App {
   }
 
   private onAnalysis(r: PositionResult) {
-    if (fenKey(r.fen) !== fenKey(this.game.fen) || this.editor) return;
+    if (fenKey(r.fen) !== fenKey(this.game.fen) || this.editor || this.inLearn()) return;
     this.current = r;
     this.repick();
     if (r.done) this.updateGrades();
@@ -1412,7 +1473,7 @@ export class App {
   }
 
   private drawArrows() {
-    if (this.editor) return;
+    if (this.editor || this.inLearn()) return;
     if (this.isCoach()) {
       const { arrows, marks } = this.coachDrawings();
       this.board.setEngineArrows(arrows);
@@ -1458,34 +1519,139 @@ export class App {
   /* ================= coach ================= */
 
   private isCoach(): boolean {
-    return this.settings.mode === 'coach';
+    return this.page === 'coach';
   }
 
-  /** Calculator (a game played somewhere else) or Coach (a game against the coach). Each keeps its own game. */
-  private setMode(mode: AppMode) {
-    if (this.settings.mode === mode) return;
-    this.editor?.cancel();
-    this.saveGame();
-    this.cancelBot();
-    this.settings.mode = mode;
-    saveSettings(this.settings);
-    this.loadGame();
-    this.grades.clear();
-    this.resetCoach();
-    this.engine.newGame();
-    this.syncMode();
-    this.refresh({ animate: false });
-    this.q('.panel').scrollTop = 0;
+  /** The Courses view is showing: the lesson player owns the board. */
+  private inLearn(): boolean {
+    return this.page === 'coach' && this.view === 'learn' && !!this.lessons;
   }
 
   private syncMode() {
-    const mode = this.settings.mode;
-    this.root.dataset.mode = mode;
-    this.root.querySelectorAll<HTMLButtonElement>('[data-act="mode"]').forEach((b) => {
-      const on = b.dataset.mode === mode;
-      b.classList.toggle('on', on);
-      b.setAttribute('aria-checked', String(on));
+    this.root.dataset.mode = this.page;
+    this.root.dataset.view = this.view;
+    const tab = this.page === 'calc' ? 'calc' : this.view;
+    this.root.querySelectorAll<HTMLAnchorElement>('.page-tab').forEach((a) => {
+      const on = a.dataset.tab === tab;
+      a.classList.toggle('on', on);
+      if (on) a.setAttribute('aria-current', 'page');
+      else a.removeAttribute('aria-current');
     });
+  }
+
+  /** Coach page: switch between the Courses and the game against the coach. */
+  private setView(view: View) {
+    if (this.page !== 'coach' || this.view === view) return;
+    const want = view === 'play' ? '#play' : '#learn';
+    if (location.hash !== want) history.replaceState(null, '', want);
+    this.view = view;
+    this.syncMode();
+    if (view === 'learn') {
+      this.editor?.cancel();
+      this.cancelBot();
+      this.analyzer.suspend();
+      this.board.clearUserDrawings();
+      for (const slot of ['grade', 'result-w', 'result-b']) this.board.setBadge(null, '', slot);
+      this.board.setOrientation('w');
+      this.lessons!.show();
+      this.updateEvalBar();
+    } else {
+      this.lessons!.hide();
+      this.board.setOrientation(this.settings.orientation);
+      this.refresh({ animate: false });
+      this.renderGrades();
+      this.drawArrows();
+    }
+    this.q('.panel').scrollTop = 0;
+    this.renderTurn();
+  }
+
+  /** Opens a lesson from the coach card (after a game) in the Courses view. */
+  private openLesson(id: string) {
+    if (!findLesson(id) || !this.lessons) return;
+    this.setView('learn');
+    this.lessons.start(id);
+  }
+
+  private stepLevel(step: number) {
+    const lvl = Math.max(0, Math.min(4, this.settings.coachLevel + step));
+    if (lvl === this.settings.coachLevel) return;
+    this.settings.coachLevel = lvl;
+    saveSettings(this.settings);
+    this.q<HTMLInputElement>('#coach-level').value = String(lvl);
+    this.updateCoachLevel();
+    this.renderCoach();
+  }
+
+  /** The engine's move for the side to move (lessons), or null if it isn't available in time. */
+  private async engineBest(fen: string, ms: number): Promise<string | null> {
+    if (this.engine.status === 'error') return null;
+    const p = await Promise.race([
+      this.engine.search({ fen, multipv: 1, movetime: ms }),
+      new Promise<null>((r) => window.setTimeout(() => r(null), ms + 6000)),
+    ]);
+    return p?.bestmove ?? p?.lines[0]?.pv[0] ?? null;
+  }
+
+  /** Centipawns a move gives away compared with the engine's best (lessons). */
+  private async engineJudge(fen: string, uci: string): Promise<{ loss: number; best: string } | null> {
+    if (this.engine.status === 'error') return null;
+    const timeout = <T,>(p: Promise<T>) => Promise.race([p, new Promise<null>((r) => window.setTimeout(() => r(null), 9000))]);
+    const top = await timeout(this.engine.search({ fen, multipv: 1, depth: 12 }));
+    const best = top?.lines[0];
+    if (!best) return null;
+    if (best.pv[0] === uci) return { loss: 0, best: uci };
+    const mine = await timeout(this.engine.search({ fen, multipv: 1, depth: 12, searchmoves: [uci] }));
+    const line = mine?.lines[0];
+    if (!line) return null;
+    const cp = (l: EngineLine) => (l.mate !== undefined ? (l.mate > 0 ? 10000 - l.mate : -10000 - l.mate) : (l.cp ?? 0));
+    return { loss: Math.max(0, cp(best) - cp(line)), best: best.pv[0] };
+  }
+
+  private loadProgress(): Progress {
+    try {
+      const raw = localStorage.getItem(PROGRESS_KEY);
+      return raw ? parseProgress(JSON.parse(raw)) : emptyProgress();
+    } catch {
+      return emptyProgress();
+    }
+  }
+
+  private saveProgress(p: Progress) {
+    this.progress = p;
+    try {
+      localStorage.setItem(PROGRESS_KEY, JSON.stringify(p));
+    } catch {
+      /* storage unavailable */
+    }
+  }
+
+  /** A real game against the coach (not a practice position or an edited board). */
+  private countsAsGame(): boolean {
+    return !practiceFor(this.game.startFen) && this.game.startFen.split(' ')[0] === START_FEN.split(' ')[0];
+  }
+
+  /** Remembers how a finished coach game went, once. */
+  private countGame(outcome: Outcome) {
+    if (!this.countsAsGame()) return;
+    const key = `${this.game.startFen}|${this.game.plies.map((p) => p.uci).join(' ')}`;
+    if (this.countedGame === key) return;
+    this.countedGame = key;
+    let last = '';
+    try {
+      last = sessionStorage.getItem('chesscalc:counted') ?? '';
+    } catch {
+      /* ignore */
+    }
+    if (last === key) return;
+    try {
+      sessionStorage.setItem('chesscalc:counted', key);
+    } catch {
+      /* ignore */
+    }
+    const side = this.settings.side;
+    const result = outcome.kind === 'checkmate' ? (outcome.winner === side ? 'win' : 'loss') : 'draw';
+    this.saveProgress(recordGame(this.progress, result, this.settings.coachLevel));
   }
 
   private resetCoach() {
@@ -1548,7 +1714,10 @@ export class App {
       after: this.analyzer.get(ply.fenAfter)?.lines ?? [],
       opening: g?.grade === 'book' ? openingName(this.game.fens()) : null,
     });
-    if (note) this.coachNotes.set(key, note);
+    if (!note) return;
+    this.coachNotes.set(key, note);
+    // The tutor keeps count of each kind of mistake, to suggest the right lesson.
+    if (note.skill && this.countsAsGame() && ply === this.game.lastPly) this.saveProgress(recordSlip(this.progress, note.skill));
   }
 
   /**
@@ -1556,7 +1725,7 @@ export class App {
    * after a big mistake, then the coach's reply once its search is done.
    */
   private coachTick() {
-    if (!this.isCoach() || this.editor) {
+    if (!this.isCoach() || this.editor || this.inLearn()) {
       this.cancelBot();
       return;
     }
@@ -1603,7 +1772,7 @@ export class App {
         () => {
           this.botTimer = 0;
           this.botFen = '';
-          if (!this.isCoach() || this.editor || this.game.fen !== fen || !this.live()) return;
+          if (!this.isCoach() || this.editor || this.inLearn() || this.game.fen !== fen || !this.live()) return;
           const uci = pickBotMove(fen, this.analyzer.get(fen)?.lines ?? [], botLevel(this.settings.coachLevel));
           if (uci) this.playUci(uci);
         },
@@ -1691,6 +1860,16 @@ export class App {
     </div>`;
   }
 
+  /** After the same kind of mistake keeps happening: a pointer to the lesson for it. */
+  private nudgeHtml(n: CoachNote): string {
+    if (!n.skill || !this.countsAsGame() || (this.progress.slips[n.skill] ?? 0) < SLIP_LIMIT) return '';
+    const ids = SKILL_LESSONS[n.skill];
+    const id = ids.find((x) => !this.progress.lessons[x]) ?? ids[0];
+    const l = findLesson(id);
+    if (!l) return '';
+    return `<p class="cy-nudge">This keeps happening, so I picked a lesson for it: <button type="button" class="link" data-act="open-lesson" data-id="${id}">${esc(l.lesson.title)}</button></p>`;
+  }
+
   /** The coach card: a note on your last move, what the coach says now, and what you can do. */
   private renderCoach() {
     if (!this.isCoach()) return;
@@ -1698,8 +1877,8 @@ export class App {
     const side = this.settings.side;
     const fen = this.game.fen;
     const lvl = botLevel(this.settings.coachLevel);
-    this.q('.coach-face').style.backgroundImage = pieceUrl(`${other(side)}n` as PieceCode);
-    this.q('.coach-sub').textContent = `Playing ${SIDE[other(side)]}, ${lvl.name.toLowerCase()} level`;
+    this.q('.coach .coach-face').style.backgroundImage = pieceUrl(`${other(side)}n` as PieceCode);
+    this.q('.coach .coach-sub').textContent = `Playing ${SIDE[other(side)]}, ${lvl.name.toLowerCase()} level`;
 
     const outcome = this.outcome();
     const atEnd = this.game.cursor === this.game.plies.length;
@@ -1716,7 +1895,7 @@ export class App {
     if (yours && !(outcome && played[played.length - 1] === yours)) {
       const key = this.gradeKey(yours.fenBefore, yours.uci);
       const note = this.coachNotes.get(key);
-      if (note) you = this.noteHtml(yours, note, this.grades.get(key));
+      if (note) you = this.noteHtml(yours, note, this.grades.get(key)) + this.nudgeHtml(note);
       else if (reviewing && yours === this.game.lastPly)
         you = `<div class="cy wait"><p class="cy-head"><span><span class="who">You played</span> ${figurine(yours.san, yours.color)}</span></p><p class="cy-text">Let me look at that…</p></div>`;
     }
@@ -1739,6 +1918,22 @@ export class App {
       lines.push(end.text);
       tip = end.tip ?? '';
       actions = `<button type="button" class="primary" data-act="again">${practice ? 'Try again' : 'Play again'}</button>${outcome.kind === 'checkmate' && outcome.winner !== side ? takeBackBtn : ''}`;
+      if (this.countsAsGame()) {
+        this.countGame(outcome);
+        const advice = levelAdvice(this.progress, this.settings.coachLevel);
+        if (advice === 'up') {
+          lines.push("You've beaten me three games in a row at this level. Ready for a tougher coach?");
+          actions += '<button type="button" data-act="level-step" data-step="1">Make the coach stronger</button>';
+        } else if (advice === 'down') {
+          lines.push("These last games were tough. Want me to go a bit easier while you practice?");
+          actions += '<button type="button" data-act="level-step" data-step="-1">Go easier</button>';
+        }
+        const pick = recommend(this.progress);
+        if (pick?.fromGames) {
+          lines.push(pick.why);
+          actions += `<button type="button" data-act="open-lesson" data-id="${pick.lesson.id}">Lesson: ${esc(pick.lesson.title)}</button>`;
+        }
+      }
     } else if (!mine) {
       if (paused) {
         title = 'Want to try that again?';
@@ -1763,7 +1958,9 @@ export class App {
         } else if (fenKey(fen) === fenKey(START_FEN) || this.game.startFen.split(' ')[0] === START_FEN.split(' ')[0]) {
           title = "Hi! I'm your coach.";
           lines.push(`Let's play. You're ${SIDE[side]}, so you go first. Drag a piece to move it, or tap it to see where it can go.`);
-          tip = 'A good first move: push a middle pawn two squares, like e4 or d4.';
+          tip = Object.keys(this.progress.lessons).length
+            ? 'A good first move: push a middle pawn two squares, like e4 or d4.'
+            : "Brand new to chess? The Courses tab teaches you step by step, starting with how each piece moves.";
         } else {
           lines.push("Your move! Let's play from this position.");
         }
@@ -1788,7 +1985,7 @@ export class App {
 
     card.classList.toggle('thinking', atEnd && !outcome && !mine && !paused);
     card.dataset.state = outcome ? 'over' : paused ? 'paused' : mine ? 'you' : 'coach';
-    const youEl = this.q('.coach-you');
+    const youEl = this.q('.coach .coach-you');
     if (youEl.innerHTML !== you) youEl.innerHTML = you;
     const say =
       (title ? `<p class="say-title">${esc(title)}</p>` : '') +
@@ -1796,9 +1993,9 @@ export class App {
       (check ? `<p class="say-check">${esc(check)}</p>` : '') +
       (hintText ? `<p class="say-hint"><span class="label">Hint:</span> ${esc(hintText)}</p>` : '') +
       (tip ? `<p class="say-tip"><span class="label">Tip:</span> ${esc(tip)}</p>` : '');
-    const sayEl = this.q('.coach-say');
+    const sayEl = this.q('.coach .coach-say');
     if (sayEl.innerHTML !== say) sayEl.innerHTML = say;
-    const actEl = this.q('.coach-actions');
+    const actEl = this.q('.coach .coach-actions');
     if (actEl.innerHTML !== actions) actEl.innerHTML = actions;
   }
 
@@ -1913,6 +2110,7 @@ export class App {
   }
 
   private renderLastMove() {
+    if (this.inLearn()) return;
     const el = this.q('.lastmove');
     const ply = this.game.lastPly;
     if (!ply || !this.settings.grades || this.editor) {
@@ -2062,7 +2260,7 @@ export class App {
 
   private saveGame() {
     try {
-      localStorage.setItem(GAME_KEYS[this.settings.mode], JSON.stringify(this.game.save()));
+      localStorage.setItem(GAME_KEYS[this.page], JSON.stringify(this.game.save()));
     } catch {
       /* storage unavailable */
     }
@@ -2071,12 +2269,7 @@ export class App {
   private restoreGame() {
     const params = new URLSearchParams(location.search);
     const fen = params.get('fen');
-    if (fen && validateFen(fen).ok) {
-      // A shared position opens in the calculator.
-      if (this.isCoach()) {
-        this.settings.mode = 'calc';
-        this.syncMode();
-      }
+    if (fen && validateFen(fen).ok && !this.isCoach()) {
       this.game.reset(fen);
       return;
     }
@@ -2086,7 +2279,7 @@ export class App {
   /** The saved game for the current mode, or a fresh one. */
   private loadGame() {
     try {
-      const raw = localStorage.getItem(GAME_KEYS[this.settings.mode]);
+      const raw = localStorage.getItem(GAME_KEYS[this.page]);
       if (raw && this.game.restore(JSON.parse(raw))) return;
     } catch {
       /* ignore */

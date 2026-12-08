@@ -1557,7 +1557,7 @@ select {
   }
 }
 
-/* ---------- modes: calculator / coach ---------- */
+/* ---------- pages: calculator / courses / play coach ---------- */
 
 .app[data-mode='coach'] .only-calc {
   display: none !important;
@@ -1565,18 +1565,54 @@ select {
 .app:not([data-mode='coach']) .only-coach {
   display: none !important;
 }
-.topbar .mode-tabs {
+.app[data-view='learn'] .only-play {
+  display: none !important;
+}
+.app:not([data-view='learn']) .only-learn {
+  display: none !important;
+}
+.page-tabs {
   margin-left: 6px;
 }
-.seg button[data-mode] {
+.page-tab {
+  display: inline-block;
+  border-radius: 999px;
   padding: 6px 14px;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 800;
+  text-decoration: none;
+  white-space: nowrap;
 }
-.seg button.on[data-mode] {
+.page-tab:hover {
+  background: var(--panel-2);
+  color: var(--text);
+}
+.page-tab.on {
   background: var(--accent);
   color: var(--accent-ink);
 }
-.panel-tabs {
+.page-tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.foot-link {
   display: none;
+  align-items: center;
+  border-radius: var(--r-btn);
+  padding: 7px 10px;
+  color: var(--muted);
+  font-size: 13.3px;
+  font-weight: 800;
+  text-decoration: none;
+}
+.foot-link:hover {
+  background: var(--panel-2);
+  color: var(--text);
+}
+/* The eval bar means nothing in a lesson; keep its space so the board doesn't jump. */
+.app[data-view='learn'] .evalbar-slot {
+  visibility: hidden;
 }
 
 /* ---------- coach ---------- */
@@ -1977,16 +2013,24 @@ select {
   .engine-state {
     display: none;
   }
-  .top-link {
-    margin-left: auto;
-  }
-  .topbar .mode-tabs {
+  .page-tabs {
     margin-left: 0;
   }
-  .seg button[data-mode] {
-    padding: 6px 11px;
+  .page-tab {
+    padding: 6px 10px;
+    font-size: 13.5px;
   }
-  /* Room for the mode switch: the logo alone says where you are. */
+  /* The Bookmarklet link moves to the bottom of the panel. */
+  .top-link {
+    display: none;
+  }
+  .foot-link {
+    display: inline-flex;
+  }
+  .topbar .icon-btn {
+    margin-left: auto;
+  }
+  /* Room for the page tabs: the logo alone says where you are. */
   .brand span {
     display: none;
   }
@@ -2017,16 +2061,6 @@ select {
 .app.embed .topbar,
 .app.embed .lines {
   display: none;
-}
-.app.embed .panel-tabs {
-  display: block;
-}
-.app.embed .panel-tabs .seg {
-  display: flex;
-}
-.app.embed .panel-tabs button {
-  flex: 1;
-  justify-content: center;
 }
 .app.embed .layout {
   grid-template-columns: 1fr;
@@ -2138,16 +2172,435 @@ select {
 }
 
 @media (max-width: 400px) {
-  .top-link {
-    padding: 6px 10px;
-    font-size: 13px;
-  }
-}
-@media (max-width: 360px) {
-  .top-link {
+  .tab-extra {
     display: none;
   }
-  .topbar .icon-btn {
-    margin-left: auto;
+  .topbar {
+    gap: 8px;
+  }
+}
+@media (max-width: 350px) {
+  .brand {
+    display: none;
+  }
+  .page-tab {
+    padding: 6px 9px;
+  }
+}
+
+/* ---------- courses ---------- */
+
+/* On a phone, the course list comes first; the board shows up once a lesson starts. */
+@media (max-width: 900px) {
+  .app[data-view='learn'][data-lesson='map'] .stage {
+    display: none;
+  }
+  /* No eval bar in lessons: give its room to the board. */
+  .app.full[data-view='learn'] {
+    --bar: 0px;
+  }
+  .app[data-view='learn'] .evalbar-slot {
+    display: none;
+  }
+}
+.lessons {
+  --great: #7fd18b;
+}
+.lx-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+.lx-head h2,
+.lx-title,
+.lx-done h2 {
+  color: var(--text);
+}
+.lx-head h2 {
+  font-size: 20px;
+  font-weight: 900;
+}
+:where(.lessons) p {
+  margin: 0;
+}
+.lx-total {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--muted);
+}
+.lx-total svg {
+  width: 16px;
+  height: 16px;
+  fill: var(--accent);
+}
+.lx-total b {
+  color: var(--text);
+}
+
+/* The coach's pick: what to do next, and why. */
+.lx-pick {
+  display: flex;
+  gap: 12px;
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: 14px;
+  background: var(--panel-2);
+}
+.lx-pick[data-from-games='true'] {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+.lx-pick-body {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+.lx-pick-label {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--accent);
+}
+.lx-pick-title {
+  font-size: 16px;
+  font-weight: 900;
+}
+.lx-pick-why {
+  font-size: 13.5px;
+  color: var(--muted);
+}
+.lx-pick button {
+  justify-self: start;
+  margin-top: 7px;
+}
+
+.lx-courses {
+  list-style: none;
+  display: grid;
+  gap: 8px;
+  margin: 14px 0 10px;
+  padding: 0;
+}
+.lx-course details {
+  border-radius: 13px;
+  background: var(--panel-2);
+}
+.lx-course summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  cursor: pointer;
+  list-style: none;
+  border-radius: 13px;
+}
+.lx-course summary::-webkit-details-marker {
+  display: none;
+}
+.lx-course summary:hover {
+  background: var(--panel-3);
+}
+.lx-course summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.lx-num {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--board-dark);
+  color: var(--board-light);
+  font-size: 15px;
+  font-weight: 900;
+}
+.lx-course.full .lx-num {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+.lx-ctitle {
+  flex: 1;
+  min-width: 0;
+  font-size: 15px;
+  font-weight: 800;
+}
+.lx-cprog {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--faint);
+}
+.lx-blurb {
+  margin: 0 12px 8px 52px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.lx-lessons {
+  list-style: none;
+  margin: 0;
+  padding: 0 8px 8px 44px;
+  display: grid;
+  gap: 2px;
+}
+.lx-lessons button {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text);
+  font-weight: 700;
+  text-align: left;
+}
+.lx-lessons button:hover:not(:disabled) {
+  background: var(--panel-3);
+}
+.lx-lessons button.picked {
+  background: var(--accent-soft);
+}
+.lx-lessons button:not(.done) .lx-ltitle {
+  color: var(--muted);
+}
+.lx-stars {
+  display: inline-flex;
+  gap: 1px;
+  flex: none;
+}
+.lx-stars span {
+  display: inline-flex;
+}
+.lx-stars svg {
+  width: 15px;
+  height: 15px;
+  fill: var(--panel-3);
+}
+.lx-stars .on svg {
+  fill: var(--accent);
+}
+
+/* A lesson in progress. */
+.lx-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.lx-back {
+  padding: 5px 11px 5px 8px;
+  border-radius: 999px;
+  background: var(--panel-2);
+  box-shadow: none;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 800;
+}
+.lx-where {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--faint);
+}
+.lx-title {
+  margin-top: 10px;
+  font-size: 21px;
+  font-weight: 900;
+}
+.lx-dots {
+  list-style: none;
+  display: flex;
+  gap: 5px;
+  margin: 8px 0 0;
+  padding: 0;
+}
+.lx-dots li {
+  width: 26px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--panel-3);
+}
+.lx-dots li.now {
+  background: var(--muted);
+}
+.lx-dots li.done {
+  background: var(--great);
+}
+.lx-intro {
+  margin-top: 10px;
+  font-size: 14px;
+  color: var(--muted);
+}
+.lx-coach {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-top: 12px;
+}
+.lx-coach .coach-face {
+  width: 38px;
+  height: 38px;
+  margin-top: 2px;
+}
+/* The bubble points left, at the coach. */
+.lx-say {
+  flex: 1;
+  margin-top: 0;
+}
+.lx-say::before {
+  top: 12px;
+  left: -8px;
+  width: 9px;
+  height: 16px;
+  clip-path: polygon(100% 0, 0 45%, 100% 100%);
+}
+.lx-prompt {
+  font-weight: 800;
+}
+.lx-say-text {
+  padding: 6px 9px;
+  border-radius: 9px;
+}
+.lx-say-text[data-tone='good'] {
+  background: #dff3d9;
+  color: #24561c;
+}
+.lx-say-text[data-tone='bad'] {
+  background: #fde3df;
+  color: #9c2a1f;
+}
+.lx-say-text[data-tone='info'] {
+  background: #fdecc8;
+  color: #6a4300;
+}
+.lx-quiz {
+  display: grid;
+  gap: 7px;
+  margin-top: 12px;
+}
+.lx-quiz button {
+  justify-content: flex-start;
+  text-align: left;
+  padding: 10px 13px;
+  background: var(--panel-2);
+  color: var(--text);
+  font-weight: 700;
+}
+.lx-quiz button.right {
+  background: #2f5a35;
+  color: #e9f8e6;
+  opacity: 1;
+}
+.lx-quiz button.wrong {
+  background: transparent;
+  color: var(--faint);
+  text-decoration: line-through;
+  box-shadow: inset 0 0 0 1.5px var(--line);
+}
+.lx-done {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  margin-top: 14px;
+  text-align: center;
+}
+.lx-done .lx-stars svg {
+  width: 44px;
+  height: 44px;
+}
+.lx-done .lx-stars .on {
+  animation: star-pop 0.5s var(--pop) both;
+}
+.lx-done .lx-stars .on:nth-child(2) {
+  animation-delay: 0.15s;
+}
+.lx-done .lx-stars .on:nth-child(3) {
+  animation-delay: 0.3s;
+}
+@keyframes star-pop {
+  from {
+    transform: scale(0.3);
+    opacity: 0;
+  }
+}
+.lx-done h2 {
+  font-size: 19px;
+  font-weight: 900;
+}
+.lx-done p {
+  color: var(--muted);
+}
+.lx-done .lx-actions {
+  justify-content: center;
+}
+.lx-x {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--danger);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 900;
+  box-shadow: 0 2px 0 rgba(0, 0, 0, 0.25);
+}
+.cb-star {
+  fill: #ffd34d;
+  stroke: #b8860b;
+  stroke-width: 3;
+  stroke-linejoin: round;
+  filter: drop-shadow(0 3px 2px rgba(0, 0, 0, 0.3));
+  animation: star-glow 1.6s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.cb-star.small {
+  stroke-width: 2.5;
+}
+@keyframes star-glow {
+  50% {
+    transform: scale(1.08);
+  }
+}
+.cy-nudge {
+  margin-top: 8px !important;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  font-size: 13px;
+  color: var(--text);
+}
+button.link {
+  display: inline;
+  padding: 0;
+  background: none;
+  box-shadow: none;
+  color: var(--accent);
+  font: inherit;
+  font-weight: 800;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.learn-courses {
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+}
+.learn-courses a {
+  color: var(--accent);
+  font-weight: 800;
+}
+@media (prefers-reduced-motion: reduce) {
+  .cb-star,
+  .lx-done .lx-stars .on {
+    animation: none;
   }
 }
