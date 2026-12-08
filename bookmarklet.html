@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#2b221b" />
+    <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
+    <title>Chess Calculator bookmarklet</title>
+  </head>
+  <body>
+    <div class="bm-page">
+      <header class="bm-top">
+        <a class="brand" href="./index.html">
+          <img src="./favicon.svg" width="28" height="28" alt="" />
+          <span>Chess Calculator</span>
+        </a>
+        <a class="top-link" href="./index.html">Open the full app</a>
+      </header>
+      <main class="bm-main">
+        <h1>Take the board to any page</h1>
+        <p class="lede">
+          The bookmarklet opens a small Chess Calculator window on top of whatever site you are on.
+          Drag it around, make it bigger or smaller, and hide it again with one click.
+        </p>
+        <div class="bm-install">
+          <a class="bm-link" id="bm-link" href="#" title="Drag me to your bookmarks bar">
+            <img src="./favicon.svg" width="22" height="22" alt="" />Chess Calculator
+          </a>
+          <button type="button" id="bm-try">Try it on this page</button>
+        </div>
+        <p class="bm-drag-hint">Drag the gold button to your bookmarks bar.</p>
+
+        <section>
+          <h2>Install it</h2>
+          <ol class="bm-steps">
+            <li>Show your bookmarks bar: <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>B</kbd>, or <kbd>⌘</kbd> + <kbd>Shift</kbd> + <kbd>B</kbd> on a Mac.</li>
+            <li>Drag the gold <strong>Chess Calculator</strong> button onto the bar.</li>
+            <li>On any website, click the bookmark. Click it again to hide or show the window.</li>
+          </ol>
+        </section>
+
+        <section>
+          <h2>Using the window</h2>
+          <ul class="bm-keys">
+            <li><span class="key">Title bar</span><span>Drag to move the window.</span></li>
+            <li><span class="key">− and +</span><span>Make the window smaller or bigger. You can also drag the bottom-right corner.</span></li>
+            <li><span class="key">▾</span><span>Fold the window down to its title bar.</span></li>
+            <li><span class="key">×</span><span>Close it. Your position, size and game are remembered for next time.</span></li>
+          </ul>
+        </section>
+
+        <section>
+          <h2>On a phone or tablet</h2>
+          <p>Browsers on phones don't let you drag links to bookmarks. Bookmark any page, edit the bookmark, and replace its address with this code:</p>
+          <textarea id="bm-code" rows="4" readonly spellcheck="false"></textarea>
+          <button type="button" id="bm-copy">Copy code</button>
+        </section>
+
+        <p class="bm-note">
+          A few websites block windows from other sites with strict security settings. If nothing appears when you click the bookmark,
+          use the <a href="./index.html">full app</a> in its own tab instead. You enter moves yourself; the window never reads the page
+          you open it on.
+        </p>
+      </main>
+    </div>
+    <script type="module" src="/src/bookmarklet-page.ts"></script>
+  </body>
+</html>

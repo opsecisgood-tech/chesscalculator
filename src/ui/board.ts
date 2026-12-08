@@ -1,0 +1,560 @@
+/**
+ * Interactive chessboard: drag-and-drop or click-to-move, animated moves,
+ * arrows, square marks, promotion picker and grade badges. Scales to its
+ * container, so it works full-page and in the small floating widget.
+ */
+import type { PieceSymbol, Square } from 'chess.js';
+import { pieceUrl, type PieceCode } from './pieces';
+
+export type Orientation = 'w' | 'b';
+
+export interface Arrow {
+  from: Square;
+  to: Square;
+  color: string;
+  opacity?: number;
+  /** Stroke width in board units (a square is 100). */
+  width?: number;
+  dashed?: boolean;
+}
+
+export interface Mark {
+  square: Square;
+  color: string;
+}
+
+export interface BoardOptions {
+  orientation?: Orientation;
+  /** Legal destinations for the piece on `from`, or null when it cannot move now. */
+  dests: (from: Square) => Square[] | null;
+  onMove: (from: Square, to: Square, promotion?: PieceSymbol) => void;
+  /** Called when a square is clicked with no move happening (used by the editor). */
+  onSquareTap?: (sq: Square) => boolean;
+  /** Free placement: any piece goes anywhere; dropping off the board removes it. */
+  onFreeMove?: (from: Square, to: Square | null) => void;
+}
+
+const FILES = 'abcdefgh';
+const USER_COLORS = { default: '#3f9b4f', shift: '#d0453b', alt: '#3d7bd9', ctrl: '#e9a23b' };
+
+function parseBoard(fen: string): Map<Square, PieceCode> {
+  const out = new Map<Square, PieceCode>();
+  const rows = fen.split(' ')[0].split('/');
+  rows.forEach((row, i) => {
+    let f = 0;
+    for (const ch of row) {
+      if (/\d/.test(ch)) {
+        f += +ch;
+        continue;
+      }
+      const color = ch === ch.toUpperCase() ? 'w' : 'b';
+      out.set(`${FILES[f]}${8 - i}` as Square, `${color}${ch.toLowerCase()}` as PieceCode);
+      f++;
+    }
+  });
+  return out;
+}
+
+interface PieceEl {
+  el: HTMLDivElement;
+  code: PieceCode;
+}
+
+interface Drag {
+  from: Square;
+  el: HTMLDivElement;
+  x0: number;
+  y0: number;
+  started: boolean;
+  wasSelected: boolean;
+}
+
+export class Board {
+  readonly el: HTMLDivElement;
+  private squaresEl: HTMLDivElement;
+  private piecesEl: HTMLDivElement;
+  private svg: SVGSVGElement;
+  private badgeEl: HTMLDivElement;
+  private promoEl: HTMLDivElement;
+  private coordsEl: HTMLDivElement;
+  private cells = new Map<Square, HTMLDivElement>();
+  private pieces = new Map<Square, PieceEl>();
+  private orientation: Orientation;
+  private selected: Square | null = null;
+  private drag: Drag | null = null;
+  private rightStart: Square | null = null;
+  private lastMove: [Square, Square] | null = null;
+  private check: Square | null = null;
+  private engineArrows: Arrow[] = [];
+  private userArrows: Arrow[] = [];
+  private userMarks: Mark[] = [];
+  private badge: { square: Square; html: string } | null = null;
+  private noAnim: HTMLDivElement | null = null;
+  private fen = '8/8/8/8/8/8/8/8 w - - 0 1';
+  animationMs = 200;
+  /** Position-editor mode: pieces move freely and promotion is skipped. */
+  freeMode = false;
+
+  constructor(
+    parent: HTMLElement,
+    private opts: BoardOptions,
+  ) {
+    this.orientation = opts.orientation ?? 'w';
+    this.el = document.createElement('div');
+    this.el.className = 'cb';
+    this.el.innerHTML = `<div class="cb-squares"></div><div class="cb-coords" aria-hidden="true"></div><div class="cb-pieces"></div><svg class="cb-arrows" viewBox="0 0 800 800" aria-hidden="true"></svg><div class="cb-badges"></div><div class="cb-promo" hidden></div>`;
+    this.squaresEl = this.el.querySelector('.cb-squares')!;
+    this.coordsEl = this.el.querySelector('.cb-coords')!;
+    this.piecesEl = this.el.querySelector('.cb-pieces')!;
+    this.svg = this.el.querySelector('.cb-arrows')!;
+    this.badgeEl = this.el.querySelector('.cb-badges')!;
+    this.promoEl = this.el.querySelector('.cb-promo')!;
+    for (let i = 0; i < 64; i++) {
+      const cell = document.createElement('div');
+      cell.className = 'cb-sq';
+      this.squaresEl.appendChild(cell);
+    }
+    this.layoutSquares();
+    parent.appendChild(this.el);
+    this.el.addEventListener('pointerdown', this.onDown);
+    this.el.addEventListener('contextmenu', (e) => e.preventDefault());
+    window.addEventListener('pointermove', this.onMoveEvt);
+    window.addEventListener('pointerup', this.onUp);
+    window.addEventListener('pointercancel', this.onCancel);
+  }
+
+  /* ---------- geometry ---------- */
+
+  private xy(sq: Square): [number, number] {
+    const f = sq.charCodeAt(0) - 97;
+    const r = sq.charCodeAt(1) - 49;
+    return this.orientation === 'w' ? [f, 7 - r] : [7 - f, r];
+  }
+
+  private sqAt(x: number, y: number): Square | null {
+    if (x < 0 || x > 7 || y < 0 || y > 7) return null;
+    const f = this.orientation === 'w' ? x : 7 - x;
+    const r = this.orientation === 'w' ? 7 - y : y;
+    return `${FILES[f]}${r + 1}` as Square;
+  }
+
+  private squareFromPoint(clientX: number, clientY: number): Square | null {
+    const rect = this.el.getBoundingClientRect();
+    const x = Math.floor(((clientX - rect.left) / rect.width) * 8);
+    const y = Math.floor(((clientY - rect.top) / rect.height) * 8);
+    return this.sqAt(x, y);
+  }
+
+  private place(el: HTMLElement, sq: Square) {
+    const [x, y] = this.xy(sq);
+    el.style.transform = `translate(${x * 100}%, ${y * 100}%)`;
+  }
+
+  private layoutSquares() {
+    this.cells.clear();
+    const kids = this.squaresEl.children;
+    for (let y = 0; y < 8; y++) {
+      for (let x = 0; x < 8; x++) {
+        const sq = this.sqAt(x, y)!;
+        const cell = kids[y * 8 + x] as HTMLDivElement;
+        const light = (sq.charCodeAt(0) - 97 + (sq.charCodeAt(1) - 49)) % 2 === 1;
+        cell.className = `cb-sq ${light ? 'light' : 'dark'}`;
+        cell.dataset.sq = sq;
+        this.cells.set(sq, cell);
+      }
+    }
+    // Coordinates: files along the bottom edge, ranks along the left edge.
+    let html = '';
+    for (let x = 0; x < 8; x++) {
+      const sq = this.sqAt(x, 7)!;
+      const light = (x + 7) % 2 === 0;
+      html += `<span class="cb-file ${light ? 'on-light' : 'on-dark'}" style="left:${x * 12.5}%">${sq[0]}</span>`;
+    }
+    for (let y = 0; y < 8; y++) {
+      const sq = this.sqAt(0, y)!;
+      const light = y % 2 === 0;
+      html += `<span class="cb-rank ${light ? 'on-light' : 'on-dark'}" style="top:${y * 12.5}%">${sq[1]}</span>`;
+    }
+    this.coordsEl.innerHTML = html;
+    this.refreshHighlights();
+  }
+
+  /* ---------- public API ---------- */
+
+  getOrientation(): Orientation {
+    return this.orientation;
+  }
+
+  setOrientation(o: Orientation) {
+    if (o === this.orientation) return;
+    this.orientation = o;
+    this.layoutSquares();
+    for (const [sq, p] of this.pieces) {
+      p.el.classList.add('no-anim');
+      this.place(p.el, sq);
+    }
+    requestAnimationFrame(() => this.pieces.forEach((p) => p.el.classList.remove('no-anim')));
+    this.drawArrows();
+    this.drawBadge();
+  }
+
+  flip() {
+    this.setOrientation(this.orientation === 'w' ? 'b' : 'w');
+  }
+
+  setPosition(fen: string, o: { animate?: boolean; lastMove?: [Square, Square] | null; check?: Square | null } = {}) {
+    this.fen = fen;
+    const next = parseBoard(fen);
+    const animate = o.animate !== false && this.animationMs > 0;
+    const keep = new Map<Square, PieceEl>();
+    const stale: [Square, PieceEl][] = [];
+    for (const [sq, p] of this.pieces) {
+      if (next.get(sq) === p.code) keep.set(sq, p);
+      else stale.push([sq, p]);
+    }
+    const dist = (a: Square, b: Square) => {
+      const [ax, ay] = this.xy(a);
+      const [bx, by] = this.xy(b);
+      return Math.hypot(ax - bx, ay - by);
+    };
+    for (const [sq, code] of next) {
+      if (keep.has(sq)) continue;
+      let bestI = -1;
+      let bestD = Infinity;
+      stale.forEach(([s, p], i) => {
+        if (p.code !== code) return;
+        const d = dist(s, sq);
+        if (d < bestD) {
+          bestD = d;
+          bestI = i;
+        }
+      });
+      if (bestI >= 0) {
+        const [, p] = stale.splice(bestI, 1)[0];
+        if (!animate || p.el === this.noAnim) p.el.classList.add('no-anim');
+        p.el.classList.remove('dragging');
+        this.place(p.el, sq);
+        keep.set(sq, p);
+      } else {
+        const el = document.createElement('div');
+        el.className = `cb-piece${animate ? ' appear' : ''}`;
+        el.style.backgroundImage = pieceUrl(code);
+        el.dataset.piece = code;
+        this.place(el, sq);
+        this.piecesEl.appendChild(el);
+        keep.set(sq, { el, code });
+      }
+    }
+    for (const [, p] of stale) {
+      if (animate) {
+        p.el.classList.add('vanish');
+        window.setTimeout(() => p.el.remove(), this.animationMs);
+      } else p.el.remove();
+    }
+    this.pieces = keep;
+    this.noAnim = null;
+    requestAnimationFrame(() => {
+      for (const p of keep.values()) p.el.classList.remove('no-anim', 'appear');
+    });
+    this.lastMove = o.lastMove ?? null;
+    this.check = o.check ?? null;
+    this.selected = null;
+    this.closePromo();
+    this.refreshHighlights();
+  }
+
+  setEngineArrows(arrows: Arrow[]) {
+    this.engineArrows = arrows;
+    this.drawArrows();
+  }
+
+  clearUserDrawings() {
+    if (!this.userArrows.length && !this.userMarks.length) return;
+    this.userArrows = [];
+    this.userMarks = [];
+    this.drawArrows();
+  }
+
+  setBadge(square: Square | null, html = '') {
+    this.badge = square ? { square, html } : null;
+    this.drawBadge();
+  }
+
+  /** Clears the current selection (e.g. when it becomes the other side's turn). */
+  deselect() {
+    this.selected = null;
+    this.refreshHighlights();
+  }
+
+  /* ---------- highlights ---------- */
+
+  private refreshHighlights() {
+    const dests = this.selected ? (this.opts.dests(this.selected) ?? []) : [];
+    const destSet = new Set(dests);
+    for (const [sq, cell] of this.cells) {
+      cell.classList.toggle('last', !!this.lastMove && (this.lastMove[0] === sq || this.lastMove[1] === sq));
+      cell.classList.toggle('selected', this.selected === sq);
+      cell.classList.toggle('check', this.check === sq);
+      const isDest = destSet.has(sq);
+      cell.classList.toggle('dest', isDest && !this.pieces.has(sq));
+      cell.classList.toggle('dest-capture', isDest && this.pieces.has(sq));
+    }
+  }
+
+  private setHover(sq: Square | null) {
+    for (const [s, cell] of this.cells) cell.classList.toggle('hover', s === sq);
+  }
+
+  /* ---------- arrows ---------- */
+
+  private arrowSvg(a: Arrow): string {
+    const [fx, fy] = this.xy(a.from);
+    const [tx, ty] = this.xy(a.to);
+    const w = a.width ?? 15;
+    const head = w * 2.5;
+    const headW = w * 2.9;
+    const x1 = fx * 100 + 50;
+    const y1 = fy * 100 + 50;
+    const x2 = tx * 100 + 50;
+    const y2 = ty * 100 + 50;
+    const dx = Math.abs(tx - fx);
+    const dy = Math.abs(ty - fy);
+    const knight = (dx === 1 && dy === 2) || (dx === 2 && dy === 1);
+    // Knight moves bend: long leg first, then the short one.
+    const pts: [number, number][] = knight
+      ? [[x1, y1], dy > dx ? [x1, y2] : [x2, y1], [x2, y2]]
+      : [[x1, y1], [x2, y2]];
+    const [px, py] = pts[pts.length - 2];
+    const ang = Math.atan2(y2 - py, x2 - px);
+    const tipBack = 6;
+    const tipX = x2 - Math.cos(ang) * tipBack;
+    const tipY = y2 - Math.sin(ang) * tipBack;
+    const baseX = tipX - Math.cos(ang) * head;
+    const baseY = tipY - Math.sin(ang) * head;
+    const nx = -Math.sin(ang) * (headW / 2);
+    const ny = Math.cos(ang) * (headW / 2);
+    const linePts = [...pts.slice(0, -1), [baseX + Math.cos(ang), baseY + Math.sin(ang)]]
+      .map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`)
+      .join(' ');
+    const dash = a.dashed ? ` stroke-dasharray="${w * 1.2} ${w * 0.9}"` : '';
+    return `<g opacity="${a.opacity ?? 0.85}"><polyline points="${linePts}" fill="none" stroke="${a.color}" stroke-width="${w}" stroke-linejoin="round"${dash}/><polygon points="${tipX.toFixed(1)},${tipY.toFixed(1)} ${(baseX + nx).toFixed(1)},${(baseY + ny).toFixed(1)} ${(baseX - nx).toFixed(1)},${(baseY - ny).toFixed(1)}" fill="${a.color}"/></g>`;
+  }
+
+  private drawArrows() {
+    let html = '';
+    for (const m of this.userMarks) {
+      const [x, y] = this.xy(m.square);
+      html += `<circle cx="${x * 100 + 50}" cy="${y * 100 + 50}" r="44" fill="none" stroke="${m.color}" stroke-width="7" opacity=".85"/>`;
+    }
+    // Draw weaker arrows first so the strongest sits on top.
+    const engine = [...this.engineArrows].reverse();
+    for (const a of engine) html += this.arrowSvg(a);
+    for (const a of this.userArrows) html += this.arrowSvg(a);
+    this.svg.innerHTML = html;
+  }
+
+  private drawBadge() {
+    if (!this.badge) {
+      this.badgeEl.innerHTML = '';
+      return;
+    }
+    const [x, y] = this.xy(this.badge.square);
+    // Top-right corner of the square, kept inside the board.
+    const left = Math.min(x * 12.5 + 12.5 - 2.6, 100 - 5.4);
+    const top = Math.max(y * 12.5 - 2.4, 0.2);
+    this.badgeEl.innerHTML = `<div class="cb-badge" style="left:${left}%;top:${top}%">${this.badge.html}</div>`;
+  }
+
+  /* ---------- promotion ---------- */
+
+  private promoResolve: ((p: PieceSymbol | null) => void) | null = null;
+
+  private askPromotion(to: Square, color: 'w' | 'b'): Promise<PieceSymbol | null> {
+    return new Promise((resolve) => {
+      this.promoResolve = resolve;
+      const [x, y] = this.xy(to);
+      const down = y === 0;
+      const choices: PieceSymbol[] = ['q', 'n', 'r', 'b'];
+      this.promoEl.innerHTML = choices
+        .map((p, i) => {
+          const top = (down ? y + i : y - i) * 12.5;
+          return `<button class="cb-promo-choice" data-p="${p}" style="left:${x * 12.5}%;top:${top}%;background-image:${pieceUrl(`${color}${p}` as PieceCode)}" aria-label="Promote to ${{ q: 'queen', n: 'knight', r: 'rook', b: 'bishop' }[p as 'q']}"></button>`;
+        })
+        .join('');
+      this.promoEl.hidden = false;
+    });
+  }
+
+  private closePromo(choice: PieceSymbol | null = null) {
+    if (this.promoEl.hidden) return;
+    this.promoEl.hidden = true;
+    this.promoEl.innerHTML = '';
+    const r = this.promoResolve;
+    this.promoResolve = null;
+    r?.(choice);
+  }
+
+  /* ---------- moving ---------- */
+
+  private async tryMove(from: Square, to: Square, dropped: HTMLDivElement | null) {
+    const p = this.pieces.get(from);
+    if (!p) return;
+    const lastRank = (p.code === 'wp' && to[1] === '8') || (p.code === 'bp' && to[1] === '1');
+    if (lastRank && !this.freeMode) {
+      if (dropped) {
+        dropped.classList.remove('dragging');
+        dropped.classList.add('no-anim');
+        this.place(dropped, to);
+      }
+      const choice = await this.askPromotion(to, p.code[0] as 'w' | 'b');
+      if (!choice) {
+        // Cancelled: put the pawn back.
+        if (dropped) {
+          dropped.classList.remove('no-anim');
+          this.place(dropped, from);
+        }
+        this.selected = null;
+        this.refreshHighlights();
+        return;
+      }
+      this.noAnim = dropped;
+      this.opts.onMove(from, to, choice);
+      return;
+    }
+    this.noAnim = dropped;
+    this.selected = null;
+    if (this.freeMode) this.opts.onFreeMove?.(from, to);
+    else this.opts.onMove(from, to);
+    this.refreshHighlights();
+  }
+
+  private onDown = (e: PointerEvent) => {
+    if (!this.promoEl.hidden) {
+      const t = (e.target as HTMLElement).closest('.cb-promo-choice') as HTMLElement | null;
+      this.closePromo(t ? (t.dataset.p as PieceSymbol) : null);
+      e.preventDefault();
+      return;
+    }
+    const sq = this.squareFromPoint(e.clientX, e.clientY);
+    if (!sq) return;
+    if (e.button === 2) {
+      this.rightStart = sq;
+      return;
+    }
+    if (e.button !== 0) return;
+    e.preventDefault();
+    this.clearUserDrawings();
+    if (this.selected && this.selected !== sq) {
+      const dests = this.opts.dests(this.selected) ?? [];
+      if (dests.includes(sq)) {
+        void this.tryMove(this.selected, sq, null);
+        return;
+      }
+    }
+    const piece = this.pieces.get(sq);
+    const movable = piece && this.opts.dests(sq) !== null;
+    if (piece && movable) {
+      const wasSelected = this.selected === sq;
+      this.selected = sq;
+      this.refreshHighlights();
+      this.drag = { from: sq, el: piece.el, x0: e.clientX, y0: e.clientY, started: false, wasSelected };
+      return;
+    }
+    this.selected = null;
+    this.refreshHighlights();
+    this.opts.onSquareTap?.(sq);
+  };
+
+  private onMoveEvt = (e: PointerEvent) => {
+    const d = this.drag;
+    if (!d) return;
+    if (!d.started) {
+      if (Math.hypot(e.clientX - d.x0, e.clientY - d.y0) < 4) return;
+      d.started = true;
+      d.el.classList.add('dragging');
+    }
+    const rect = this.el.getBoundingClientRect();
+    const size = rect.width / 8;
+    const x = e.clientX - rect.left - size / 2;
+    const y = e.clientY - rect.top - size / 2;
+    d.el.style.transform = `translate(${x}px, ${y}px)`;
+    this.setHover(this.squareFromPoint(e.clientX, e.clientY));
+  };
+
+  private onUp = (e: PointerEvent) => {
+    if (this.rightStart && e.button === 2) {
+      const end = this.squareFromPoint(e.clientX, e.clientY);
+      const start = this.rightStart;
+      this.rightStart = null;
+      if (!end) return;
+      const color = e.shiftKey
+        ? USER_COLORS.shift
+        : e.altKey
+          ? USER_COLORS.alt
+          : e.ctrlKey || e.metaKey
+            ? USER_COLORS.ctrl
+            : USER_COLORS.default;
+      if (end === start) {
+        const i = this.userMarks.findIndex((m) => m.square === end);
+        if (i >= 0 && this.userMarks[i].color === color) this.userMarks.splice(i, 1);
+        else if (i >= 0) this.userMarks[i].color = color;
+        else this.userMarks.push({ square: end, color });
+      } else {
+        const i = this.userArrows.findIndex((a) => a.from === start && a.to === end);
+        if (i >= 0 && this.userArrows[i].color === color) this.userArrows.splice(i, 1);
+        else if (i >= 0) this.userArrows[i].color = color;
+        else this.userArrows.push({ from: start, to: end, color, opacity: 0.8, width: 14 });
+      }
+      this.drawArrows();
+      return;
+    }
+    const d = this.drag;
+    if (!d) return;
+    this.drag = null;
+    this.setHover(null);
+    const target = this.squareFromPoint(e.clientX, e.clientY);
+    if (!d.started) {
+      // A plain click on an already-selected piece deselects it.
+      if (d.wasSelected) {
+        this.selected = null;
+        this.refreshHighlights();
+      }
+      return;
+    }
+    if (this.freeMode) {
+      if (target !== d.from) {
+        this.noAnim = d.el;
+        this.selected = null;
+        this.opts.onFreeMove?.(d.from, target);
+        return;
+      }
+    } else if (target && target !== d.from && (this.opts.dests(d.from) ?? []).includes(target)) {
+      void this.tryMove(d.from, target, d.el);
+      return;
+    }
+    // Snap back.
+    d.el.classList.remove('dragging');
+    this.place(d.el, d.from);
+  };
+
+  private onCancel = () => {
+    const d = this.drag;
+    this.drag = null;
+    this.rightStart = null;
+    if (d) {
+      d.el.classList.remove('dragging');
+      this.place(d.el, d.from);
+    }
+  };
+
+  currentFen(): string {
+    return this.fen;
+  }
+
+  destroy() {
+    window.removeEventListener('pointermove', this.onMoveEvt);
+    window.removeEventListener('pointerup', this.onUp);
+    window.removeEventListener('pointercancel', this.onCancel);
+    this.el.remove();
+  }
+}

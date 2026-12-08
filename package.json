@@ -1,0 +1,28 @@
+{
+  "name": "chesscalculator",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Find the best chess move with Stockfish, explained in plain language, at any Elo from 200 to 3000.",
+  "type": "module",
+  "license": "GPL-3.0-or-later",
+  "scripts": {
+    "copy-engine": "node scripts/copy-engine.mjs",
+    "dev": "npm run copy-engine && vite",
+    "build": "npm run copy-engine && tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@fontsource/atkinson-hyperlegible-next": "^5.3.1",
+    "@fontsource/spectral": "^5.3.1",
+    "chess.js": "^1.4.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "stockfish": "^19.0.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2"
+  }
+}
