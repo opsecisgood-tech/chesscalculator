@@ -88,7 +88,8 @@ export class Board {
   private engineArrows: Arrow[] = [];
   private userArrows: Arrow[] = [];
   private userMarks: Mark[] = [];
-  private badge: { square: Square; html: string } | null = null;
+  /** Badges on squares, by slot: 'grade' for the last move, 'result-w' / 'result-b' for the kings. */
+  private badges = new Map<string, { square: Square; html: string }>();
   private noAnim: HTMLDivElement | null = null;
   private fen = '8/8/8/8/8/8/8/8 w - - 0 1';
   animationMs = 200;
@@ -195,7 +196,7 @@ export class Board {
     }
     requestAnimationFrame(() => this.pieces.forEach((p) => p.el.classList.remove('no-anim')));
     this.drawArrows();
-    this.drawBadge();
+    this.drawBadges();
   }
 
   flip() {
@@ -275,9 +276,17 @@ export class Board {
     this.drawArrows();
   }
 
-  setBadge(square: Square | null, html = '') {
-    this.badge = square ? { square, html } : null;
-    this.drawBadge();
+  /** Shows (or with null, removes) the badge in one slot. Unchanged badges keep their element, so they don't pop again. */
+  setBadge(square: Square | null, html = '', slot = 'grade') {
+    const prev = this.badges.get(slot);
+    if (!square) {
+      if (!prev) return;
+      this.badges.delete(slot);
+    } else {
+      if (prev && prev.square === square && prev.html === html) return;
+      this.badges.set(slot, { square, html });
+    }
+    this.drawBadges();
   }
 
   /** Clears the current selection (e.g. when it becomes the other side's turn). */
@@ -353,16 +362,31 @@ export class Board {
     this.svg.innerHTML = html;
   }
 
-  private drawBadge() {
-    if (!this.badge) {
-      this.badgeEl.innerHTML = '';
-      return;
+  private drawBadges() {
+    const taken = new Set<Square>();
+    for (const [slot, b] of this.badges) if (slot !== 'grade') taken.add(b.square);
+    const live = new Set<string>();
+    for (const [slot, b] of this.badges) {
+      // A king's result badge wins over a grade badge on the same square.
+      if (slot === 'grade' && taken.has(b.square)) continue;
+      live.add(slot);
+      let el = this.badgeEl.querySelector<HTMLDivElement>(`.cb-badge[data-slot="${slot}"]`);
+      const key = `${b.square}|${b.html}`;
+      if (!el || el.dataset.key !== key) {
+        el?.remove();
+        el = document.createElement('div');
+        el.className = 'cb-badge';
+        el.dataset.slot = slot;
+        el.dataset.key = key;
+        el.innerHTML = b.html;
+        this.badgeEl.appendChild(el);
+      }
+      const [x, y] = this.xy(b.square);
+      // Top-right corner of the square, kept inside the board.
+      el.style.left = `${Math.min(x * 12.5 + 12.5 - 2.6, 100 - 5.4)}%`;
+      el.style.top = `${Math.max(y * 12.5 - 2.4, 0.2)}%`;
     }
-    const [x, y] = this.xy(this.badge.square);
-    // Top-right corner of the square, kept inside the board.
-    const left = Math.min(x * 12.5 + 12.5 - 2.6, 100 - 5.4);
-    const top = Math.max(y * 12.5 - 2.4, 0.2);
-    this.badgeEl.innerHTML = `<div class="cb-badge" style="left:${left}%;top:${top}%">${this.badge.html}</div>`;
+    for (const el of [...this.badgeEl.querySelectorAll<HTMLDivElement>('.cb-badge')]) if (!live.has(el.dataset.slot!)) el.remove();
   }
 
   /* ---------- promotion ---------- */

@@ -11,10 +11,11 @@ import { formatScore, lineScore, toWhite, verdict, type Score } from '../core/ev
 import { describeReply, explainMove, type Explanation, type ReasonKind } from '../core/explain';
 import { GRADE_LABEL, accuracyFromLosses, gradeMove, type Grade, type GradeResult } from '../core/classify';
 import { isBookPosition, openingName } from '../core/openings';
+import { gameOutcome, resultMarks, type Outcome } from '../core/result';
 import { Board, type Arrow } from '../ui/board';
 import { EvalBar } from '../ui/evalbar';
-import { gradeIcon } from '../ui/icons';
-import { pieceUrl, type PieceCode } from '../ui/pieces';
+import { gradeIcon, resultIcon, setBadgeStyle } from '../ui/icons';
+import { applyPieceSet, pieceUrl, type PieceCode } from '../ui/pieces';
 import { esc, figurine } from '../ui/notation';
 import { playSound } from '../ui/sound';
 
@@ -96,6 +97,8 @@ export class App {
   ) {
     this.root = root;
     this.settings = loadSettings();
+    applyPieceSet(this.settings.pieces);
+    setBadgeStyle(this.settings.badges);
     this.engine = new Engine(engineBase);
     this.analyzer = new Analyzer(this.engine);
     this.render();
@@ -112,7 +115,7 @@ export class App {
   private render() {
     const s = this.settings;
     this.root.className = `app ${this.mode}`;
-    this.root.dataset.theme = s.theme;
+    this.root.dataset.theme = document.documentElement.dataset.theme = s.theme;
     this.root.innerHTML = `
       <header class="topbar">
         <a class="brand" href="./" aria-label="Chess Calculator home">
@@ -232,7 +235,11 @@ export class App {
           <label class="field row"><span>Arrows on the board</span>
             <select name="arrows">${opt('best', 'Suggested move', s.arrows)}${opt('lines', 'All engine lines', s.arrows)}${opt('off', 'None', s.arrows)}</select></label>
           <label class="field row"><span>Board colors</span>
-            <select name="theme">${opt('walnut', 'Walnut', s.theme)}${opt('moss', 'Moss', s.theme)}${opt('slate', 'Slate', s.theme)}</select></label>
+            <select name="theme">${opt('green', 'Green', s.theme)}${opt('walnut', 'Walnut', s.theme)}${opt('slate', 'Slate', s.theme)}</select></label>
+          <label class="field row"><span>Pieces</span>
+            <select name="pieces">${opt('neo', 'Neo', s.pieces)}${opt('classic', 'Classic', s.pieces)}</select></label>
+          <label class="field row"><span>Move badges</span>
+            <select name="badges">${opt('glossy', 'Glossy', s.badges)}${opt('flat', 'Flat', s.badges)}</select></label>
           <label class="field check"><input type="checkbox" name="grades"${s.grades ? ' checked' : ''}> Grade each move (Best, Mistake, Blunder…)</label>
           <label class="field check"><input type="checkbox" name="sound"${s.sound ? ' checked' : ''}> Move sounds</label>
           <label class="field check"><input type="checkbox" name="animation"${s.animation ? ' checked' : ''}> Animate pieces</label>
@@ -368,7 +375,18 @@ export class App {
           break;
         case 'theme':
           s.theme = t.value as Settings['theme'];
-          this.root.dataset.theme = s.theme;
+          this.root.dataset.theme = document.documentElement.dataset.theme = s.theme;
+          break;
+        case 'pieces':
+          s.pieces = t.value as Settings['pieces'];
+          applyPieceSet(s.pieces);
+          break;
+        case 'badges':
+          s.badges = t.value as Settings['badges'];
+          setBadgeStyle(s.badges);
+          this.renderGrades();
+          this.renderResult();
+          this.renderAnalysis();
           break;
         case 'grades':
           s.grades = (t as HTMLInputElement).checked;
@@ -500,7 +518,7 @@ export class App {
     this.root.classList.add('editing');
     this.board.freeMode = true;
     this.board.setEngineArrows([]);
-    this.board.setBadge(null);
+    for (const slot of ['grade', 'result-w', 'result-b']) this.board.setBadge(null, '', slot);
     const close = () => {
       this.editor?.el.remove();
       this.editor = null;
@@ -554,7 +572,7 @@ export class App {
     if (!ply) return false;
     if (this.settings.sound) {
       const after = new Chess(ply.fenAfter);
-      playSound(after.isGameOver() ? 'end' : after.inCheck() ? 'check' : ply.captured ? 'capture' : 'move');
+      playSound(this.outcome() ? 'end' : after.inCheck() ? 'check' : ply.captured ? 'capture' : 'move');
     }
     this.refresh({ animate });
     return true;
@@ -576,11 +594,26 @@ export class App {
     const last = this.game.lastPly;
     const check = chess.inCheck() ? chess.findPiece({ type: 'k', color: chess.turn() })[0] : null;
     this.board.setPosition(fen, { animate: o.animate, lastMove: last ? [last.from, last.to] : null, check });
+    this.renderResult();
     this.renderMoveList();
     this.updateNavButtons();
     this.saveGame();
     if (o.analyze !== false) this.startAnalysis();
     this.updateGrades();
+  }
+
+  /** The game's outcome at the current move, or null while it goes on. */
+  private outcome(): Outcome | null {
+    return gameOutcome(this.game.fens());
+  }
+
+  /** Crown, mate and draw badges on the kings once the game is over. */
+  private renderResult() {
+    const marks = this.editor ? [] : resultMarks(this.game.fen, this.outcome());
+    for (const color of ['w', 'b'] as const) {
+      const m = marks.find((r) => r.color === color);
+      this.board.setBadge(m ? m.square : null, m ? resultIcon(m.kind, 30) : '', `result-${color}`);
+    }
   }
 
   private updateNavButtons() {
@@ -657,13 +690,13 @@ export class App {
     const r = this.current;
     const top = r?.lines[0];
     const turn = turnOf(this.game.fen);
-    const chess = new Chess(this.game.fen);
-    if (chess.isCheckmate()) {
-      this.evalbar.set(turn === 'w' ? { mate: -1 } : { mate: 1 }, this.board.getOrientation());
-      this.q('.evalbar-label').textContent = turn === 'w' ? '0-1' : '1-0';
+    const outcome = this.outcome();
+    if (outcome?.kind === 'checkmate') {
+      this.evalbar.set(outcome.winner === 'b' ? { mate: -1 } : { mate: 1 }, this.board.getOrientation());
+      this.q('.evalbar-label').textContent = outcome.winner === 'b' ? '0-1' : '1-0';
       return;
     }
-    if (chess.isDraw() || chess.isStalemate()) {
+    if (outcome) {
       this.evalbar.set({ cp: 0 }, this.board.getOrientation());
       this.q('.evalbar-label').textContent = '½';
       return;
@@ -707,14 +740,19 @@ export class App {
       playBtn.textContent = 'Play move';
     };
 
-    if (chess.isGameOver()) {
-      let msg = 'Draw.';
-      if (chess.isCheckmate()) msg = `Checkmate. ${SIDE[turn === 'w' ? 'b' : 'w']} wins.`;
-      else if (chess.isStalemate()) msg = `Stalemate. ${SIDE[turn]} has no legal move, so the game is a draw.`;
-      else if (chess.isInsufficientMaterial()) msg = 'Draw: neither side has enough material to checkmate.';
-      else if (chess.isThreefoldRepetition()) msg = 'Draw by threefold repetition.';
-      else if (chess.isDrawByFiftyMoves()) msg = 'Draw by the fifty-move rule.';
+    const outcome = this.outcome();
+    playBtn.hidden = !!outcome;
+    if (outcome) {
+      const msg = {
+        checkmate: `Checkmate. ${SIDE[outcome.winner ?? 'w']} wins.`,
+        stalemate: `Stalemate. ${SIDE[turn]} has no legal move, so the game is a draw.`,
+        insufficient: 'Draw: neither side has enough material to checkmate.',
+        repetition: 'Draw by threefold repetition: the same position has come up three times.',
+        fifty: 'Draw by the fifty-move rule.',
+      }[outcome.kind];
       reset('Game over', msg);
+      const score = outcome.kind === 'checkmate' ? (outcome.winner === 'w' ? '1–0' : '0–1') : '½–½';
+      hero.innerHTML = `<span class="hero-result">${resultIcon(outcome.kind === 'checkmate' ? 'winner' : 'draw', 46)}${score}</span>`;
       this.renderLines();
       this.drawArrows();
       return;
@@ -812,8 +850,7 @@ export class App {
     if (this.editor) return;
     const arrows: Arrow[] = [];
     const r = this.current;
-    const chess = new Chess(this.game.fen);
-    if (r && !chess.isGameOver() && this.settings.arrows !== 'off' && this.suggestionVisible()) {
+    if (r && !this.outcome() && this.settings.arrows !== 'off' && this.suggestionVisible()) {
       if (this.hoverLine !== null && r.lines[this.hoverLine]) {
         const pv = r.lines[this.hoverLine].pv;
         const first = parseUci(pv[0]);
@@ -928,6 +965,8 @@ export class App {
         return 'is good';
       case 'book':
         return 'is a book move';
+      case 'interesting':
+        return 'is an interesting try';
       case 'inaccuracy':
         return 'is an inaccuracy';
       case 'mistake':
@@ -961,6 +1000,8 @@ export class App {
       }
       case 'forced':
         return 'There was nothing else to play.';
+      case 'interesting':
+        return `It gives up material for activity. The position stays playable (${evalText}), though ${bestSan} was more precise.`;
       default: {
         const after = this.usable(fenAfter);
         const reply = after?.lines[0]?.pv[0];

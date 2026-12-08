@@ -12,7 +12,9 @@ Everything runs in your browser. The engine is Stockfish 19 compiled to WebAssem
 - **Engine analysis.** Live evaluation bar, depth and speed, up to 5 engine lines, and arrows for the suggested move (amber) and the engine's top choice (teal, when they differ). Hover an engine line to preview it on the board.
 - **Explanations.** The app looks at the position before and after the move and at the engine's line. It names captures and exchanges, forks, pins, skewers, discovered attacks, sacrifices, checks, threats it creates, threats it stops (including mate threats), castling, development, center control, passed pawns, open files and king activity. It also gives the expected reply, the follow-up idea, and how the move compares with the next best option.
 - **Elo thinking, 200 to 3000.** At 3000 you get the engine's best move. Lower levels look only as far ahead as a player of that rating usually does, prefer natural moves such as captures and checks, and pick among the engine's sound candidates. A suggestion is never worse than an inaccuracy.
-- **Move grades.** Brilliant, Great, Best, Excellent, Good, Book, Inaccuracy, Mistake, Blunder, Missed win and Only move, shown on the board and in the move list. Grades come from the drop in winning chances. Bad moves get a sentence on what they allow and what was better. Accuracy for each side, plus the opening name from a built-in book.
+- **Move grades.** Brilliant, Great, Best, Excellent, Good, Book, Interesting (a sound sacrifice that wasn't the most precise move), Inaccuracy, Mistake, Blunder, Missed win and Only move, shown on the board and in the move list. Grades come from the drop in winning chances. Bad moves get a sentence on what they allow and what was better. Accuracy for each side, plus the opening name from a built-in book.
+- **Game results.** When the game ends, the winner's king gets a crown and the mated king a mate badge (½ badges on both kings for a draw). Stalemate, insufficient material, threefold repetition and the fifty-move rule are all recognised.
+- **Looks.** Green, walnut or slate board; Neo or Classic pieces; glossy or flat move badges (Settings).
 - **Game tools.** Move list navigation (arrow keys, Home, End), take back, flip (`F`), play the suggestion (`Space`), FEN and PGN import and export, a position editor, and "suggest for White only / Black only". Your game and settings are saved in the browser.
 - **Bookmarklet.** A floating, draggable, resizable window with the compact app, on any website. See below.
 
@@ -72,7 +74,10 @@ The engine uses the "lite" single-threaded Stockfish 19 build (about 1.9 MB), wh
 
 - [Stockfish](https://stockfishchess.org/) (GPL-3.0), via [stockfish.js](https://github.com/nmrugg/stockfish.js) by Nathan Rugg
 - [chess.js](https://github.com/jhlywa/chess.js) (BSD-2-Clause) for move rules
-- Piece artwork: the "cburnett" set by Colin M.L. Burnett (GPLv2+ / BSD / GFDL)
+- Classic pieces: the "cburnett" set by Colin M.L. Burnett (GPLv2+ / BSD / GFDL)
+- Flat move badges and the ½ draw badge: drawn for this project (GPL-3.0)
 - Fonts: Spectral and Atkinson Hyperlegible Next (SIL Open Font License), self-hosted through Fontsource
 
-Because it ships Stockfish, this project is licensed under the **GNU GPL v3** (see `LICENSE`).
+Because it ships Stockfish, this project's code is licensed under the **GNU GPL v3** (see `LICENSE`).
+
+**Third-party artwork, not covered by the GPL.** The Neo pieces (`src/assets/pieces/neo`), the glossy move badges (`src/assets/badges`) and the crown and mate badges (`src/assets/results`) are chess.com artwork, supplied by the project owner. They belong to chess.com and are not licensed for reuse here. To publish the app without them, delete those folders and switch the defaults in `src/app/settings.ts` to the Classic pieces and flat badges, which are free to use.

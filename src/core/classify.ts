@@ -11,6 +11,7 @@ export type Grade =
   | 'excellent'
   | 'good'
   | 'book'
+  | 'interesting'
   | 'inaccuracy'
   | 'mistake'
   | 'blunder'
@@ -24,6 +25,7 @@ export const GRADE_LABEL: Record<Grade, string> = {
   excellent: 'Excellent',
   good: 'Good',
   book: 'Book move',
+  interesting: 'Interesting',
   inaccuracy: 'Inaccuracy',
   mistake: 'Mistake',
   blunder: 'Blunder',
@@ -35,6 +37,7 @@ export const GRADE_LABEL: Record<Grade, string> = {
 export const GRADE_SYMBOL: Partial<Record<Grade, string>> = {
   brilliant: '!!',
   great: '!',
+  interesting: '!?',
   inaccuracy: '?!',
   mistake: '?',
   blunder: '??',
@@ -122,6 +125,8 @@ export function gradeMove(input: GradeInput): GradeResult | null {
     // Brilliant: a real sacrifice that is also the best move, in a position that is not already won.
     const sac = sacrificedMaterial(fenBefore, uci);
     if (sac >= 2 && wpPlayed >= 45 && wpBest < 97) return result('brilliant', loss);
+    // Mate in one is plain best, however much worse everything else is.
+    if (chessAfter.isCheckmate()) return result('best', loss);
     // Great: the only move that keeps the evaluation.
     const second = before[1];
     if (second && second.pv[0] !== uci) {
@@ -130,8 +135,11 @@ export function gradeMove(input: GradeInput): GradeResult | null {
     }
     return result('best', loss);
   }
-  if (loss < 2.5) return result('excellent', loss);
-  if (loss < 6) return result('good', loss);
+  if (loss < 6) {
+    // Interesting: gives up material for play, not the most precise move but still sound.
+    if (wpPlayed >= 40 && sacrificedMaterial(fenBefore, uci) >= 2) return result('interesting', loss);
+    return result(loss < 2.5 ? 'excellent' : 'good', loss);
+  }
   // A winning position (or a forced mate) thrown back to unclear.
   const hadMate = bestScore.mate !== undefined && bestScore.mate > 0;
   if ((wpBest >= 80 || hadMate) && wpPlayed >= 30 && wpPlayed < 70) return result('miss', loss);

@@ -6,6 +6,7 @@ import { gradeMove, sacrificedMaterial } from '../src/core/classify';
 import { pickMove, levelFor, ELO_MIN, ELO_MAX } from '../src/core/elo';
 import { isBookPosition, openingName } from '../src/core/openings';
 import { winPercent, formatScore, scoreValue } from '../src/core/evaluation';
+import { gameOutcome, resultMarks } from '../src/core/result';
 import type { EngineLine } from '../src/engine/engine';
 
 function find(fen: string, san: string) {
@@ -109,6 +110,47 @@ describe('grading', () => {
     // Bxh7+ in a Greek-gift style position gives up the bishop.
     const fen = 'rnbq1rk1/pppn1ppp/4p3/3pP3/1b1P4/2NB1N2/PPP2PPP/R1BQK2R w KQ - 0 1';
     expect(sacrificedMaterial(fen, 'd3h7')).toBeGreaterThanOrEqual(2);
+  });
+  it('calls a sound but imprecise sacrifice interesting', () => {
+    const fen = 'rnbq1rk1/pppn1ppp/4p3/3pP3/1b1P4/2NB1N2/PPP2PPP/R1BQK2R w KQ - 0 1';
+    const g = gradeMove({ fenBefore: fen, uci: 'd3h7', before: [line('c1g5', 80), line('d3h7', 40)], after: [line('g8h7', -40)], inBook: false });
+    expect(g?.grade).toBe('interesting');
+  });
+});
+
+describe('game results', () => {
+  const play = (moves: string[]) => {
+    const chess = new Chess();
+    const fens = [chess.fen()];
+    for (const m of moves) {
+      chess.move(m);
+      fens.push(chess.fen());
+    }
+    return fens;
+  };
+
+  it('crowns the winner and marks the mated king', () => {
+    const fens = play(['f3', 'e5', 'g4', 'Qh4#']);
+    const outcome = gameOutcome(fens);
+    expect(outcome).toEqual({ kind: 'checkmate', winner: 'b' });
+    const marks = resultMarks(fens[fens.length - 1], outcome);
+    expect(marks).toContainEqual({ square: 'e1', color: 'w', kind: 'checkmate-white' });
+    expect(marks).toContainEqual({ square: 'e8', color: 'b', kind: 'winner' });
+  });
+  it('marks both kings in a stalemate', () => {
+    const fen = '7k/5Q2/6K1/8/8/8/8/8 b - - 0 1';
+    const outcome = gameOutcome([fen]);
+    expect(outcome?.kind).toBe('stalemate');
+    expect(resultMarks(fen, outcome).map((m) => m.kind)).toEqual(['draw', 'draw']);
+  });
+  it('spots a threefold repetition from the game history', () => {
+    const shuffle = ['Nf3', 'Nf6', 'Ng1', 'Ng8'];
+    expect(gameOutcome(play(shuffle))).toBeNull();
+    expect(gameOutcome(play([...shuffle, ...shuffle]))?.kind).toBe('repetition');
+  });
+  it('reports nothing while the game goes on', () => {
+    expect(gameOutcome([new Chess().fen()])).toBeNull();
+    expect(resultMarks(new Chess().fen(), null)).toEqual([]);
   });
 });
 

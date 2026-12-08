@@ -10,6 +10,7 @@
   --panel-2: #413329;
   --panel-3: #4c3c30;
   --line: #5a4839;
+  --line-strong: #6d5946;
   --text: #f2e8d8;
   --muted: #bba891;
   --faint: #8f7d68;
@@ -27,17 +28,31 @@
   color-scheme: dark;
 }
 
+/* With the green board the panels go to a neutral charcoal so the brown doesn't fight the green. */
+:root[data-theme='green'] {
+  --bg: #23221f;
+  --panel: #2d2b28;
+  --panel-2: #373431;
+  --panel-3: #423e3a;
+  --line: #4e4944;
+  --line-strong: #67615a;
+  --text: #f0ece6;
+  --muted: #b5afa6;
+  --faint: #8a847b;
+  --ebony: #1e1d1b;
+}
+
 .app[data-theme='walnut'] {
   --board-light: #ecd6b0;
   --board-dark: #b0835a;
   --hl-last: rgba(242, 196, 64, 0.42);
   --hl-select: rgba(36, 140, 118, 0.5);
 }
-.app[data-theme='moss'] {
-  --board-light: #e9ecd0;
-  --board-dark: #7a9a58;
-  --hl-last: rgba(245, 220, 70, 0.45);
-  --hl-select: rgba(40, 110, 160, 0.45);
+.app[data-theme='green'] {
+  --board-light: #eeeed5;
+  --board-dark: #7d945d;
+  --hl-last: rgba(255, 255, 51, 0.5);
+  --hl-select: rgba(255, 255, 51, 0.5);
 }
 .app[data-theme='slate'] {
   --board-light: #dfe4ea;
@@ -97,7 +112,7 @@ button {
 }
 button:hover:not(:disabled) {
   background: var(--panel-3);
-  border-color: #6d5946;
+  border-color: var(--line-strong);
 }
 button:disabled {
   opacity: 0.4;
@@ -345,6 +360,15 @@ button.primary:hover:not(:disabled) {
   margin-right: 0.02em;
   vertical-align: -0.08em;
 }
+.hero-result {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+}
+.hero-result .result-icon {
+  width: 0.78em;
+  height: 0.78em;
+}
 .hero-wait {
   font-size: 28px;
   color: var(--faint);
@@ -374,7 +398,7 @@ button.primary:hover:not(:disabled) {
 .line-eval.neg {
   background: var(--ebony);
   color: var(--ivory);
-  box-shadow: inset 0 0 0 1px #4d4036;
+  box-shadow: inset 0 0 0 1px var(--line);
 }
 .suggest.thinking .hero-eval {
   opacity: 0.7;
@@ -624,6 +648,9 @@ button.primary:hover:not(:disabled) {
 .mv[data-grade='mistake'] .san {
   color: #f0a29a;
 }
+.mv[data-grade='interesting'] .san {
+  color: #b9adf0;
+}
 .mv[data-grade='brilliant'] .san {
   color: #7fdcd8;
 }
@@ -637,6 +664,11 @@ button.primary:hover:not(:disabled) {
 }
 .mv .grade-icon {
   flex: none;
+}
+img.grade-icon,
+img.result-icon {
+  display: block;
+  user-select: none;
 }
 
 /* ---------- tools ---------- */
@@ -920,19 +952,20 @@ select {
   position: absolute;
   font-family: var(--sans);
   font-weight: 700;
-  font-size: max(9px, 2.2cqw);
+  font-size: max(9px, 2.8cqw);
   line-height: 1;
   pointer-events: none;
 }
+/* Files sit in the bottom-right corner of the first rank, ranks in the top-left of the a-file. */
 .cb-file {
-  bottom: 0.5cqw;
+  bottom: 0.9cqw;
   width: 12.5%;
   text-align: right;
-  padding-right: 0.6cqw;
+  padding-right: 1cqw;
 }
 .cb-rank {
-  left: 0.5cqw;
-  padding-top: 0.5cqw;
+  left: 0.9cqw;
+  padding-top: 0.9cqw;
 }
 .on-light {
   color: var(--board-dark);
@@ -992,7 +1025,9 @@ select {
   animation: badge-pop 0.32s cubic-bezier(0.3, 1.6, 0.5, 1);
   filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.35));
 }
-.cb-badge svg {
+.cb-badge svg,
+.cb-badge img {
+  display: block;
   width: 100%;
   height: 100%;
 }
