@@ -42,7 +42,7 @@ npm run preview   # serve dist/ locally
 
 ## Deploy
 
-`dist/` is a static site that works from any folder, with no special server headers needed. The repository includes `.github/workflows/deploy.yml`, which publishes to GitHub Pages on every push to `main`. To turn it on, open the repository's **Settings → Pages** and set **Source** to **GitHub Actions**.
+`dist/` is a static site that works from any folder, with no special server headers needed. The repository includes `.github/workflows/deploy.yml`, which publishes to GitHub Pages on every push to `claude/affectionate-davinci-dhbk9z` (the repository's default branch). To turn it on, open the repository's **Settings → Pages** and set **Source** to **GitHub Actions**.
 
 ## The bookmarklet
 
