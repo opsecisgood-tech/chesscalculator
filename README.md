@@ -2,20 +2,24 @@
 
 Find the best chess move, with the reasons in plain language.
 
-Set up any position, by dragging pieces, pasting a FEN or PGN, or using the position editor. Stockfish then suggests the move for the side to move, draws it as an arrow, and explains why it works. An **Elo thinking** slider (200–3000) changes the suggestion from the engine's top choice to a move a player at that level would find. Every move you play is graded, from Brilliant to Blunder.
+Pick the color you're playing, then make the moves on the board. A banner above the board says whose turn it is, in that side's colors: **Your turn** with the move to play, or **Opponent's turn** while you enter their reply. Stockfish draws the suggestion as an arrow and explains why it works. A strength slider (200–3000 Elo) changes the suggestion from the engine's top choice to a move a player at that level would find. Every move is graded, from Brilliant to Blunder.
+
+Want something other than a fresh game? **Edit board** lets you add, move and remove pieces, or start from an opening or endgame.
 
 Everything runs in your browser. The engine is Stockfish 19 compiled to WebAssembly, so no server is involved and nothing leaves your device.
 
 ## Features
 
+- **Your side, your turn.** Choose White or Black; your pieces go at the bottom. The turn banner turns white or black with the side to move, and shows "You won!", "You lost" or "It's a draw" when the game ends. Your opponent's best move stays hidden unless you peek.
+- **Edit board.** Spare pieces sit above and below the board: drag one onto a square, or tap it and then tap squares. Drag pieces around or off the board, tap one and tap where it goes, or use the bin. Pick who moves next, or start from presets (starting position, just the kings, six openings, four endgames). Castling rights follow the pieces automatically.
 - **Interactive board.** Drag and drop or click to move, with legal-move hints, animated moves, a promotion picker and move sounds. Right-click and drag to draw your own arrows; right-click a square to circle it. Shift, Alt and Ctrl change the color.
-- **Engine analysis.** Live evaluation bar, depth and speed, up to 5 engine lines, and arrows for the suggested move (amber) and the engine's top choice (teal, when they differ). Hover an engine line to preview it on the board.
+- **Engine analysis.** Live evaluation bar, depth and speed, up to 5 engine lines, and arrows for the suggested move (amber), the engine's top choice (dashed teal, when they differ) and your opponent's best move (pink, when you peek). Arrows grow out of the piece they move; knight moves bend into an L. Hover an engine line to preview it on the board.
 - **Explanations.** The app looks at the position before and after the move and at the engine's line. It names captures and exchanges, forks, pins, skewers, discovered attacks, sacrifices, checks, threats it creates, threats it stops (including mate threats), castling, development, center control, passed pawns, open files and king activity. It also gives the expected reply, the follow-up idea, and how the move compares with the next best option.
-- **Elo thinking, 200 to 3000.** At 3000 you get the engine's best move. Lower levels look only as far ahead as a player of that rating usually does, prefer natural moves such as captures and checks, and pick among the engine's sound candidates. A suggestion is never worse than an inaccuracy.
-- **Move grades.** Brilliant, Great, Best, Excellent, Good, Book, Interesting (a sound sacrifice that wasn't the most precise move), Inaccuracy, Mistake, Blunder, Missed win and Only move, shown on the board and in the move list. Grades come from the drop in winning chances. Bad moves get a sentence on what they allow and what was better. Accuracy for each side, plus the opening name from a built-in book.
+- **Strength, 200 to 3000.** At 3000 you get the engine's best move. Lower levels look only as far ahead as a player of that rating usually does, prefer natural moves such as captures and checks, and pick among the engine's sound candidates. A suggestion is never worse than an inaccuracy.
+- **Move grades.** Brilliant, Great, Best, Excellent, Good, Book, Interesting (a sound sacrifice that wasn't the most precise move), Inaccuracy, Mistake, Blunder, Missed win and Only move, shown on the board and in the move list. Grades come from the drop in winning chances. A slider in Settings, from Tough to Generous, changes how easily moves earn Brilliant, Great, Best and Book, with a live count for the current game. Bad moves get a sentence on what they allow and what was better. Accuracy for each side, plus the opening name from a built-in book.
 - **Game results.** When the game ends, the winner's king gets a crown and the mated king a mate badge (½ badges on both kings for a draw). Stalemate, insufficient material, threefold repetition and the fifty-move rule are all recognised.
-- **Looks.** Green, walnut or slate board; Neo or Classic pieces; glossy or flat move badges (Settings).
-- **Game tools.** Move list navigation (arrow keys, Home, End), take back, flip (`F`), play the suggestion (`Space`), FEN and PGN import and export, a position editor, and "suggest for White only / Black only". Your game and settings are saved in the browser.
+- **Looks.** Green, walnut or slate board; glossy or flat move badges (Settings).
+- **Game tools.** Move list navigation (arrow keys, Home, End), take back, flip (`F`), play the suggestion (`Space`), FEN and PGN import and export. Your game and settings are saved in the browser.
 - **Bookmarklet.** A floating, draggable, resizable window with the compact app, on any website. See below.
 
 ## Run it
@@ -74,10 +78,9 @@ The engine uses the "lite" single-threaded Stockfish 19 build (about 1.9 MB), wh
 
 - [Stockfish](https://stockfishchess.org/) (GPL-3.0), via [stockfish.js](https://github.com/nmrugg/stockfish.js) by Nathan Rugg
 - [chess.js](https://github.com/jhlywa/chess.js) (BSD-2-Clause) for move rules
-- Classic pieces: the "cburnett" set by Colin M.L. Burnett (GPLv2+ / BSD / GFDL)
 - Flat move badges and the ½ draw badge: drawn for this project (GPL-3.0)
-- Fonts: Spectral and Atkinson Hyperlegible Next (SIL Open Font License), self-hosted through Fontsource
+- Font: Nunito (SIL Open Font License), self-hosted through Fontsource
 
 Because it ships Stockfish, this project's code is licensed under the **GNU GPL v3** (see `LICENSE`).
 
-**Third-party artwork, not covered by the GPL.** The Neo pieces (`src/assets/pieces/neo`), the glossy move badges (`src/assets/badges`) and the crown and mate badges (`src/assets/results`) are chess.com artwork, supplied by the project owner. They belong to chess.com and are not licensed for reuse here. To publish the app without them, delete those folders and switch the defaults in `src/app/settings.ts` to the Classic pieces and flat badges, which are free to use.
+**Third-party artwork, not covered by the GPL.** The Neo pieces (`src/assets/pieces/neo`), the glossy move badges (`src/assets/badges`) and the crown and mate badges (`src/assets/results`) are chess.com artwork, supplied by the project owner. They belong to chess.com and are not licensed for reuse here. To publish the app without them, replace the piece images in `src/assets/pieces/neo` with a freely licensed set (for example "cburnett" by Colin M.L. Burnett) and set the default badge style in `src/app/settings.ts` to the flat badges, which are free to use.

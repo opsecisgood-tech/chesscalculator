@@ -50,7 +50,7 @@ export function chessCalcLoader(embedUrl: string): void {
     .win{position:fixed;display:flex;flex-direction:column;background:#23221f;border:1px solid #4e4944;border-radius:12px;box-shadow:0 18px 50px rgba(0,0,0,.45),0 2px 8px rgba(0,0,0,.3);overflow:hidden;font:13px/1.2 system-ui,-apple-system,"Segoe UI",sans-serif;color:#f0ece6}
     .bar{display:flex;align-items:center;gap:4px;height:34px;padding:0 6px 0 12px;background:#2d2b28;cursor:grab;user-select:none;-webkit-user-select:none;touch-action:none;flex:none}
     .bar:active{cursor:grabbing}
-    .title{flex:1;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:Georgia,serif;font-size:14px}
+    .title{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:ui-rounded,system-ui,sans-serif;font-size:14px;font-weight:800}
     .bar button{all:unset;cursor:pointer;width:26px;height:26px;border-radius:6px;display:grid;place-items:center;color:#f0ece6;font-size:16px;line-height:1}
     .bar button:hover{background:#423e3a}
     .bar button:focus-visible{outline:2px solid #f0a33a}

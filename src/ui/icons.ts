@@ -37,7 +37,7 @@ export function setBadgeStyle(style: BadgeStyle) {
 const W = 'fill="#fff"';
 
 function text(t: string, size = 11.5, dx = 0): string {
-  return `<text x="${12 + dx}" y="12.2" ${W} font-family="'Atkinson Hyperlegible Next', system-ui, sans-serif" font-weight="700" font-size="${size}" text-anchor="middle" dominant-baseline="central" letter-spacing="-0.6">${t}</text>`;
+  return `<text x="${12 + dx}" y="12.2" ${W} font-family="Nunito, system-ui, sans-serif" font-weight="900" font-size="${size}" text-anchor="middle" dominant-baseline="central" letter-spacing="-0.6">${t}</text>`;
 }
 
 const GLYPH: Record<Grade, string> = {

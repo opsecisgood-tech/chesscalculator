@@ -139,7 +139,8 @@ export class Board {
     return `${FILES[f]}${r + 1}` as Square;
   }
 
-  private squareFromPoint(clientX: number, clientY: number): Square | null {
+  /** The square under a screen point, or null when it is off the board. */
+  squareFromPoint(clientX: number, clientY: number): Square | null {
     const rect = this.el.getBoundingClientRect();
     const x = Math.floor(((clientX - rect.left) / rect.width) * 8);
     const y = Math.floor(((clientY - rect.top) / rect.height) * 8);
@@ -295,6 +296,12 @@ export class Board {
     this.refreshHighlights();
   }
 
+  /** Highlights one square as picked up (used by the board editor). */
+  select(sq: Square | null) {
+    this.selected = sq;
+    this.refreshHighlights();
+  }
+
   /* ---------- highlights ---------- */
 
   private refreshHighlights() {
@@ -316,12 +323,14 @@ export class Board {
 
   /* ---------- arrows ---------- */
 
-  private arrowSvg(a: Arrow): string {
+  /**
+   * One arrow: a round-tailed shaft and a swept head, with a soft dark rim so
+   * it reads on light and dark squares. Knight moves bend into an L.
+   */
+  private arrowSvg(a: Arrow, fresh: boolean): string {
     const [fx, fy] = this.xy(a.from);
     const [tx, ty] = this.xy(a.to);
     const w = a.width ?? 15;
-    const head = w * 2.5;
-    const headW = w * 2.9;
     const x1 = fx * 100 + 50;
     const y1 = fy * 100 + 50;
     const x2 = tx * 100 + 50;
@@ -329,25 +338,44 @@ export class Board {
     const dx = Math.abs(tx - fx);
     const dy = Math.abs(ty - fy);
     const knight = (dx === 1 && dy === 2) || (dx === 2 && dy === 1);
-    // Knight moves bend: long leg first, then the short one.
-    const pts: [number, number][] = knight
-      ? [[x1, y1], dy > dx ? [x1, y2] : [x2, y1], [x2, y2]]
-      : [[x1, y1], [x2, y2]];
+    const pts: [number, number][] = knight ? [[x1, y1], dy > dx ? [x1, y2] : [x2, y1], [x2, y2]] : [[x1, y1], [x2, y2]];
     const [px, py] = pts[pts.length - 2];
     const ang = Math.atan2(y2 - py, x2 - px);
-    const tipBack = 6;
-    const tipX = x2 - Math.cos(ang) * tipBack;
-    const tipY = y2 - Math.sin(ang) * tipBack;
-    const baseX = tipX - Math.cos(ang) * head;
-    const baseY = tipY - Math.sin(ang) * head;
-    const nx = -Math.sin(ang) * (headW / 2);
-    const ny = Math.cos(ang) * (headW / 2);
-    const linePts = [...pts.slice(0, -1), [baseX + Math.cos(ang), baseY + Math.sin(ang)]]
-      .map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`)
+    const cos = Math.cos(ang);
+    const sin = Math.sin(ang);
+    const headLen = w * 2.4;
+    const headHalf = w * 1.6;
+    const notch = w * 0.6;
+    const tipX = x2 - cos * 10;
+    const tipY = y2 - sin * 10;
+    const baseX = tipX - cos * headLen;
+    const baseY = tipY - sin * headLen;
+    const nX = baseX + cos * notch;
+    const nY = baseY + sin * notch;
+    const f = (n: number) => n.toFixed(1);
+    const head = [
+      [tipX, tipY],
+      [baseX - sin * headHalf, baseY + cos * headHalf],
+      [nX, nY],
+      [baseX + sin * headHalf, baseY - cos * headHalf],
+    ]
+      .map(([x, y]) => `${f(x)},${f(y)}`)
       .join(' ');
-    const dash = a.dashed ? ` stroke-dasharray="${w * 1.2} ${w * 0.9}"` : '';
-    return `<g opacity="${a.opacity ?? 0.85}"><polyline points="${linePts}" fill="none" stroke="${a.color}" stroke-width="${w}" stroke-linejoin="round"${dash}/><polygon points="${tipX.toFixed(1)},${tipY.toFixed(1)} ${(baseX + nx).toFixed(1)},${(baseY + ny).toFixed(1)} ${(baseX - nx).toFixed(1)},${(baseY - ny).toFixed(1)}" fill="${a.color}"/></g>`;
+    const shaft = [...pts.slice(0, -1), [nX + cos, nY + sin]].map(([x, y], i) => `${i ? 'L' : 'M'}${f(x)} ${f(y)}`).join(' ');
+    const dash = a.dashed ? ` stroke-dasharray="${f(w * 1.1)} ${f(w * 1.3)}"` : '';
+    const rim = 'rgba(0,0,0,.3)';
+    return (
+      `<g opacity="${a.opacity ?? 0.9}"><g${fresh ? ` class="arw-new" style="transform-origin:${x1}px ${y1}px"` : ''}>` +
+      `<path d="${shaft}" fill="none" stroke="${rim}" stroke-width="${w + 5}" stroke-linecap="round" stroke-linejoin="round"${dash}/>` +
+      `<polygon points="${head}" fill="${rim}" stroke="${rim}" stroke-width="5" stroke-linejoin="round"/>` +
+      `<path d="${shaft}" fill="none" stroke="${a.color}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"${dash}/>` +
+      `<polygon points="${head}" fill="${a.color}" stroke="${a.color}" stroke-width="1.5" stroke-linejoin="round"/>` +
+      `</g></g>`
+    );
   }
+
+  private shownArrows = new Set<string>();
+  private arrowHtml = '';
 
   private drawArrows() {
     let html = '';
@@ -355,10 +383,19 @@ export class Board {
       const [x, y] = this.xy(m.square);
       html += `<circle cx="${x * 100 + 50}" cy="${y * 100 + 50}" r="44" fill="none" stroke="${m.color}" stroke-width="7" opacity=".85"/>`;
     }
-    // Draw weaker arrows first so the strongest sits on top.
-    const engine = [...this.engineArrows].reverse();
-    for (const a of engine) html += this.arrowSvg(a);
-    for (const a of this.userArrows) html += this.arrowSvg(a);
+    // Weaker arrows first so the strongest sits on top. New arrows grow out of their piece.
+    const all = [...[...this.engineArrows].reverse(), ...this.userArrows];
+    const keys = new Set<string>();
+    for (const a of all) {
+      const key = `${a.from}${a.to}${a.color}${this.orientation}`;
+      keys.add(key);
+      html += this.arrowSvg(a, !this.shownArrows.has(key));
+    }
+    this.shownArrows = keys;
+    // Same picture as before: leave the DOM alone so nothing flickers or replays.
+    const plain = html.replace(/ class="arw-new" style="[^"]*"/g, '');
+    if (plain === this.arrowHtml) return;
+    this.arrowHtml = plain;
     this.svg.innerHTML = html;
   }
 
@@ -476,16 +513,21 @@ export class Board {
       }
     }
     const piece = this.pieces.get(sq);
-    const movable = piece && this.opts.dests(sq) !== null;
+    const movable = piece && (this.freeMode || this.opts.dests(sq) !== null);
     if (piece && movable) {
       const wasSelected = this.selected === sq;
-      this.selected = sq;
-      this.refreshHighlights();
+      // The editor keeps its own selection (see select()).
+      if (!this.freeMode) {
+        this.selected = sq;
+        this.refreshHighlights();
+      }
       this.drag = { from: sq, el: piece.el, x0: e.clientX, y0: e.clientY, started: false, wasSelected };
       return;
     }
-    this.selected = null;
-    this.refreshHighlights();
+    if (!this.freeMode) {
+      this.selected = null;
+      this.refreshHighlights();
+    }
     this.opts.onSquareTap?.(sq);
   };
 
@@ -538,6 +580,11 @@ export class Board {
     this.setHover(null);
     const target = this.squareFromPoint(e.clientX, e.clientY);
     if (!d.started) {
+      // In the editor a click on a piece is a tap (place, erase or pick up).
+      if (this.freeMode) {
+        this.opts.onSquareTap?.(d.from);
+        return;
+      }
       // A plain click on an already-selected piece deselects it.
       if (d.wasSelected) {
         this.selected = null;

@@ -51,6 +51,42 @@ export interface GradeInput {
   /** Engine lines for the position after the move (opponent to move). */
   after: EngineLine[];
   inBook: boolean;
+  /**
+   * 0 (tough) … 1 (generous), default 0.5. Moves Brilliant, Great, Best and
+   * Book thresholds so more or fewer moves earn those grades.
+   */
+  generosity?: number;
+}
+
+/** Thresholds for one generosity setting; 0.5 gives the standard grading. */
+export function gradingThresholds(generosity = 0.5) {
+  const g = Math.max(0, Math.min(1, generosity));
+  // Piecewise linear: tough at 0, standard at 0.5, generous at 1.
+  const at = (tough: number, standard: number, generous: number) =>
+    g <= 0.5 ? tough + (standard - tough) * (g / 0.5) : standard + (generous - standard) * ((g - 0.5) / 0.5);
+  return {
+    /** Win-percent loss still counted as the engine's move. */
+    bestLoss: at(0.2, 0.6, 2.5),
+    /** Gap to the second-best move that makes a move "great". */
+    greatGap: at(25, 15, 7),
+    /** Material (pawns) a brilliant move must give up. */
+    brilliantSac: at(3, 2, 1),
+    /** Win percent the mover must keep after a brilliant sacrifice. */
+    brilliantKeep: at(50, 45, 35),
+    /** Above this win percent before the move, a sacrifice is not brilliant (the game is already won). */
+    brilliantWonAbove: at(95, 97, 99.5),
+    /** Win-percent loss still allowed for a book move. */
+    bookLoss: at(2, 5, 10),
+    /** Opening plies in which any accurate move counts as book (generous half only). */
+    earlyBookPlies: g <= 0.5 ? 0 : Math.round(16 * ((g - 0.5) / 0.5)),
+  };
+}
+
+/** Half-moves played before this position (0 at the start of a game). */
+function plyOf(fen: string): number {
+  const parts = fen.split(' ');
+  const full = parseInt(parts[5] ?? '1', 10) || 1;
+  return (full - 1) * 2 + (parts[1] === 'b' ? 1 : 0);
 }
 
 export interface GradeResult {
@@ -117,21 +153,23 @@ export function gradeMove(input: GradeInput): GradeResult | null {
   const wpPlayed = winPercent(playedScore);
   // A mate found deeper after the move can look "better" than best; clamp.
   const loss = Math.max(0, wpBest - wpPlayed);
-  const isTop = uci === best.pv[0] || loss < 0.6;
+  const t = gradingThresholds(input.generosity);
+  const isTop = uci === best.pv[0] || loss < t.bestLoss;
 
-  if (input.inBook && loss < 5) return result('book', loss);
+  if (input.inBook && loss < t.bookLoss) return result('book', loss);
+  if (plyOf(fenBefore) < t.earlyBookPlies && loss < 3.5) return result('book', loss);
 
   if (isTop) {
     // Brilliant: a real sacrifice that is also the best move, in a position that is not already won.
     const sac = sacrificedMaterial(fenBefore, uci);
-    if (sac >= 2 && wpPlayed >= 45 && wpBest < 97) return result('brilliant', loss);
+    if (sac >= t.brilliantSac && wpPlayed >= t.brilliantKeep && wpBest < t.brilliantWonAbove) return result('brilliant', loss);
     // Mate in one is plain best, however much worse everything else is.
     if (chessAfter.isCheckmate()) return result('best', loss);
     // Great: the only move that keeps the evaluation.
     const second = before[1];
     if (second && second.pv[0] !== uci) {
       const gap = wpBest - winPercent(lineScore(second));
-      if (gap >= 15 && wpPlayed > 30) return result('great', loss);
+      if (gap >= t.greatGap && wpPlayed > 30) return result('great', loss);
     }
     return result('best', loss);
   }

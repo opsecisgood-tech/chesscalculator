@@ -3,19 +3,19 @@ import { Chess, validateFen, type PieceSymbol, type Square } from 'chess.js';
 import { Engine, type EngineLine } from '../engine/engine';
 import { Analyzer, legalCount, type PositionResult } from './analyzer';
 import { Editor } from './editor';
-import { loadSettings, saveSettings, type Settings } from './settings';
+import { loadSettings, saveSettings, type Settings, type Side } from './settings';
 import { Game } from '../core/game';
 import { SIDE, fenKey, formatLine, parseUci, pvToSan, START_FEN, turnOf } from '../core/chessutil';
 import { ELO_MAX, ELO_MIN, THINK_TIMES, candidateCount, levelName, pickMove, type Pick } from '../core/elo';
-import { formatScore, lineScore, toWhite, verdict, type Score } from '../core/evaluation';
+import { formatScore, lineScore, negate, toWhite, type Score } from '../core/evaluation';
 import { describeReply, explainMove, type Explanation, type ReasonKind } from '../core/explain';
-import { GRADE_LABEL, accuracyFromLosses, gradeMove, type Grade, type GradeResult } from '../core/classify';
+import { accuracyFromLosses, gradeMove, type Grade, type GradeResult } from '../core/classify';
 import { isBookPosition, openingName } from '../core/openings';
 import { gameOutcome, resultMarks, type Outcome } from '../core/result';
 import { Board, type Arrow } from '../ui/board';
 import { EvalBar } from '../ui/evalbar';
-import { gradeIcon, resultIcon, setBadgeStyle } from '../ui/icons';
-import { applyPieceSet, pieceUrl, type PieceCode } from '../ui/pieces';
+import { GRADE_COLOR, gradeIcon, resultIcon, setBadgeStyle } from '../ui/icons';
+import { applyPieces, pieceUrl, type PieceCode } from '../ui/pieces';
 import { esc, figurine } from '../ui/notation';
 import { playSound } from '../ui/sound';
 
@@ -24,9 +24,10 @@ export type Mode = 'full' | 'embed';
 const GAME_KEY = 'chesscalc:game:v1';
 
 const COLORS = {
-  pick: '#f0a33a',
-  engine: '#2f9e8f',
-  line: '#5b8fd6',
+  pick: '#f4a531',
+  engine: '#36b39b',
+  line: '#5f95e0',
+  them: '#e4657f',
 };
 
 const ICON = {
@@ -36,11 +37,17 @@ const ICON = {
   forward: '<path d="M8 5v14l9-7z"/>',
   end: '<path d="M16 5h2v14h-2zM5 5v14l9-7z"/>',
   undo: '<path d="M9.5 6.5V3L3.5 8.5l6 5.5v-3.6c4.7 0 7.9 1.5 10 4.9-.8-4.8-3.7-8.4-10-8.8z"/>',
+  gear: '<path d="M10.3 2h3.4l.5 2.6 1.6.9 2.5-.9 1.7 2.9-2 1.8v1.9l2 1.7-1.7 3-2.5-.9-1.6.9-.5 2.6h-3.4l-.5-2.6-1.6-.9-2.5.9-1.7-3 2-1.7V9.3l-2-1.8 1.7-2.9 2.5.9 1.6-.9zM12 8.6a3.4 3.4 0 1 0 0 6.8 3.4 3.4 0 0 0 0-6.8z" transform="translate(0 1)"/>',
+  plus: '<path d="M10.6 4h2.8v6.6H20v2.8h-6.6V20h-2.8v-6.6H4v-2.8h6.6z"/>',
+  edit: '<path d="M15.2 3.6l5.2 5.2L9.6 19.6 3 21l1.4-6.6zM6.6 15.6l-.6 2.4 2.4-.6z"/>',
 };
 
-function svgIcon(path: string): string {
-  return `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="currentColor">${path}</svg>`;
+function svgIcon(path: string, size = 20): string {
+  return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" aria-hidden="true" fill="currentColor">${path}</svg>`;
 }
+
+const BRAND_SVG =
+  '<svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><rect x="2" y="2" width="28" height="28" rx="8" fill="var(--board-dark)"/><path d="M2 10a8 8 0 0 1 8-8h6v14H2zM16 16h14v6a8 8 0 0 1-8 8h-6z" fill="var(--board-light)"/><path d="M9 24l13-13" stroke="var(--accent)" stroke-width="3.4" stroke-linecap="round"/><path d="M16.5 10h6.5v6.5" fill="none" stroke="var(--accent)" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
 const REASON_ICON: Record<ReasonKind, string> = {
   mate: '#',
@@ -70,6 +77,64 @@ function compactNumber(n: number): string {
   return String(n);
 }
 
+const THINK_LABEL: Record<Settings['think'], string> = {
+  fast: 'Quick (about 1 second)',
+  balanced: 'Normal (3 seconds)',
+  deep: 'Deep (8 seconds)',
+  infinite: 'Keep thinking until I stop it',
+};
+
+/** Short, friendly names for the move grades. */
+const GRADE_TITLE: Record<Grade, string> = {
+  brilliant: 'Brilliant!!',
+  great: 'Great move!',
+  best: 'Best move',
+  excellent: 'Excellent',
+  good: 'Good',
+  book: 'Book move',
+  interesting: 'Interesting',
+  inaccuracy: 'Inaccuracy',
+  mistake: 'Mistake',
+  blunder: 'Blunder',
+  miss: 'Missed win',
+  forced: 'Only move',
+};
+
+/** The grades the generosity slider changes, shown with live counts. */
+const GENEROUS_GRADES: Grade[] = ['brilliant', 'great', 'best', 'book'];
+
+function generosityWord(g: number): string {
+  if (g < 20) return 'Tough';
+  if (g < 40) return 'Strict';
+  if (g <= 60) return 'Normal';
+  if (g <= 80) return 'Easygoing';
+  return 'Generous';
+}
+
+const DRAW_REASON: Record<Exclude<Outcome['kind'], 'checkmate'>, string> = {
+  stalemate: 'Stalemate: no legal moves left.',
+  insufficient: 'Not enough pieces left to checkmate.',
+  repetition: 'The same position came up three times.',
+  fifty: 'Fifty moves with no capture or pawn move.',
+};
+
+/** How the position looks from the player's side, in plain words. */
+function casualVerdict(white: Score, side: Side): string {
+  const s = side === 'w' ? white : negate(white);
+  if (s.mate !== undefined) {
+    if (s.mate === 0) return '';
+    return s.mate > 0 ? `You've got mate in ${s.mate}!` : `Careful: they have mate in ${-s.mate}.`;
+  }
+  const cp = s.cp ?? 0;
+  const a = Math.abs(cp);
+  const you = cp > 0;
+  if (a < 35) return "It's about even.";
+  if (a < 90) return you ? "You're a little better." : "They're a little better.";
+  if (a < 200) return you ? "You're clearly better." : "They're clearly better.";
+  if (a < 500) return you ? "You're winning!" : "They're winning.";
+  return you ? "You're totally winning!" : "They're totally winning.";
+}
+
 export class App {
   private settings: Settings;
   private game = new Game();
@@ -82,11 +147,14 @@ export class App {
   private current: PositionResult | null = null;
   private pick: Pick | null = null;
   private pickScore: Score | null = null;
+  /** The move the "Play" button and the space bar play right now. */
+  private shown: { uci: string; san: string } | null = null;
   private explained: { key: string; value: Explanation } | null = null;
   private grades = new Map<string, GradeResult>();
   private replyText = new Map<string, string>();
   private hoverLine: number | null = null;
   private editor: Editor | null = null;
+  private editorProblem: string | null = null;
   private legalByFen: { fen: string; dests: Map<Square, Square[]> } | null = null;
   private restartTimer = 0;
 
@@ -97,7 +165,7 @@ export class App {
   ) {
     this.root = root;
     this.settings = loadSettings();
-    applyPieceSet(this.settings.pieces);
+    applyPieces();
     setBadgeStyle(this.settings.badges);
     this.engine = new Engine(engineBase);
     this.analyzer = new Analyzer(this.engine);
@@ -118,71 +186,85 @@ export class App {
     this.root.dataset.theme = document.documentElement.dataset.theme = s.theme;
     this.root.innerHTML = `
       <header class="topbar">
-        <a class="brand" href="./" aria-label="Chess Calculator home">
-          <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><rect x="2" y="2" width="28" height="28" rx="5" fill="var(--board-dark)"/><path d="M2 7a5 5 0 0 1 5-5h9v14H2zM16 16h14v9a5 5 0 0 1-5 5h-9z" fill="var(--board-light)"/><path d="M9 25l13-13" stroke="var(--accent)" stroke-width="3.2" stroke-linecap="round"/><path d="M17.5 10.5h6v6" fill="none" stroke="var(--accent)" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          <span>Chess Calculator</span>
-        </a>
+        <a class="brand" href="./" aria-label="Chess Calculator home">${BRAND_SVG}<span>Chess Calculator</span></a>
         <span class="engine-state" data-state="loading" role="status">Starting Stockfish…</span>
         <a class="top-link" href="./bookmarklet.html">Bookmarklet</a>
+        <button type="button" class="icon-btn" data-act="settings" title="Settings" aria-label="Settings">${svgIcon(ICON.gear)}</button>
       </header>
       <main class="layout">
         <section class="stage" aria-label="Board">
+          <div class="turn" role="status" aria-live="polite">
+            <span class="turn-piece" aria-hidden="true"></span>
+            <span class="turn-text"><strong class="turn-title"></strong><span class="turn-sub"></span></span>
+            <span class="turn-actions"></span>
+          </div>
+          <div class="tray tray-top" role="toolbar" aria-label="Pieces to add"></div>
           <div class="board-frame">
             <div class="evalbar-slot"></div>
             <div class="board-slot"></div>
           </div>
+          <div class="tray tray-bottom" role="toolbar" aria-label="Pieces to add"></div>
           <div class="controls" role="toolbar" aria-label="Board controls">
-            <button type="button" data-act="flip" title="Flip board (F)" aria-label="Flip board">${svgIcon(ICON.flip)}</button>
+            <button type="button" data-act="flip" title="Flip the board (F)" aria-label="Flip the board">${svgIcon(ICON.flip)}</button>
             <span class="controls-gap"></span>
-            <button type="button" data-act="start" title="First position (Home)" aria-label="First position">${svgIcon(ICON.start)}</button>
-            <button type="button" data-act="back" title="Previous move (←)" aria-label="Previous move">${svgIcon(ICON.back)}</button>
-            <button type="button" data-act="forward" title="Next move (→)" aria-label="Next move">${svgIcon(ICON.forward)}</button>
-            <button type="button" data-act="end" title="Last position (End)" aria-label="Last position">${svgIcon(ICON.end)}</button>
+            <button type="button" data-act="start" title="Go to the start (Home)" aria-label="Go to the start">${svgIcon(ICON.start)}</button>
+            <button type="button" data-act="back" title="Back one move (←)" aria-label="Back one move">${svgIcon(ICON.back)}</button>
+            <button type="button" data-act="forward" title="Forward one move (→)" aria-label="Forward one move">${svgIcon(ICON.forward)}</button>
+            <button type="button" data-act="end" title="Go to the latest move (End)" aria-label="Go to the latest move">${svgIcon(ICON.end)}</button>
             <span class="controls-gap"></span>
-            <button type="button" data-act="takeback" title="Take back the last move" aria-label="Take back">${svgIcon(ICON.undo)}</button>
+            <button type="button" data-act="takeback" title="Undo the last move" aria-label="Undo the last move">${svgIcon(ICON.undo)}</button>
           </div>
         </section>
         <aside class="panel">
-          <section class="level">
-            <div class="level-head">
-              <label for="elo">Elo thinking</label>
-              <output id="elo-out" for="elo"></output>
+          <section class="card game">
+            <div class="side-row">
+              <span class="side-label" id="side-label">I'm playing</span>
+              <div class="seg" role="radiogroup" aria-labelledby="side-label">
+                <button type="button" role="radio" data-act="side" data-side="w"><span class="dot w"></span>White</button>
+                <button type="button" role="radio" data-act="side" data-side="b"><span class="dot b"></span>Black</button>
+              </div>
             </div>
-            <input id="elo" type="range" min="${ELO_MIN}" max="${ELO_MAX}" step="50" value="${s.elo}" aria-describedby="level-name">
-            <div class="level-scale" aria-hidden="true"><span>${ELO_MIN}</span><span id="level-name" class="level-name"></span><span>${ELO_MAX}</span></div>
+            <div class="game-actions">
+              <button type="button" data-act="new">${svgIcon(ICON.plus, 18)}<span class="lbl">New game</span></button>
+              <button type="button" data-act="edit">${svgIcon(ICON.edit, 18)}<span class="lbl">Edit board</span></button>
+            </div>
           </section>
-          <section class="suggest" aria-live="polite">
-            <div class="suggest-for"></div>
-            <div class="suggest-move">
-              <span class="hero"></span>
-              <span class="hero-eval"></span>
-            </div>
+          <section class="card suggest" aria-live="polite">
+            <div class="suggest-head"><h2 class="suggest-for"></h2><span class="depth"></span><button type="button" class="head-link" data-act="peek" hidden>Hide</button></div>
+            <div class="suggest-move"><span class="hero"></span><span class="hero-eval"></span></div>
             <p class="suggest-verdict"></p>
             <ul class="reasons"></ul>
-            <button type="button" class="more" data-act="more" hidden>Show all reasons</button>
             <p class="suggest-line"></p>
+            <p class="arrow-key" hidden><span class="key-pick"></span>This move <span class="key-best"></span>The engine's top pick</p>
             <div class="suggest-actions">
-              <button type="button" class="primary" data-act="play" disabled>Play move</button>
+              <button type="button" class="primary" data-act="play" disabled>Play it</button>
+              <button type="button" class="ghost" data-act="more" hidden>Tell me more</button>
+              <button type="button" class="ghost peek-show" data-act="peek" hidden>Peek at their best move</button>
               <button type="button" data-act="stop" hidden>Stop thinking</button>
-              <span class="depth"></span>
             </div>
           </section>
-          <section class="lastmove" hidden></section>
-          <section class="lines">
-            <h2>Engine lines</h2>
-            <ol class="line-list"></ol>
+          <section class="card lastmove" hidden></section>
+          <section class="card level">
+            <div class="level-head">
+              <label for="elo">Suggestion strength</label>
+              <output id="elo-out" for="elo"></output>
+            </div>
+            <input id="elo" class="range" type="range" min="${ELO_MIN}" max="${ELO_MAX}" step="50" value="${s.elo}" aria-describedby="level-name">
+            <div class="level-scale" aria-hidden="true"><span>${ELO_MIN}</span><span id="level-name" class="level-name"></span><span>${ELO_MAX}</span></div>
           </section>
-          <section class="moves">
+          <section class="card moves">
             <div class="moves-head"><h2>Moves</h2><span class="opening"></span></div>
             <div class="accuracy"></div>
             <ol class="move-list"></ol>
           </section>
-          <section class="tools">
-            <button type="button" data-act="new">New game</button>
-            <button type="button" data-act="edit">Set up position</button>
-            <button type="button" data-act="io">Import / export</button>
-            <button type="button" data-act="settings">Settings</button>
-          </section>
+          <details class="card lines">
+            <summary>Engine lines</summary>
+            <ol class="line-list"></ol>
+          </details>
+          <div class="panel-foot">
+            <button type="button" class="ghost" data-act="io">Import / export</button>
+            <button type="button" class="ghost" data-act="settings">Settings</button>
+          </div>
         </aside>
       </main>
       ${this.dialogsHtml()}`;
@@ -190,32 +272,35 @@ export class App {
     this.evalbar = new EvalBar(this.q('.evalbar-slot'));
     this.board = new Board(this.q('.board-slot'), {
       orientation: s.orientation,
-      dests: (from) => (this.editor ? this.editor.dests(from) : this.dests(from)),
+      dests: (from) => (this.editor ? this.editor.dests() : this.dests(from)),
       onMove: (from, to, promo) => this.onBoardMove(from, to, promo),
       onSquareTap: (sq) => (this.editor ? this.editor.tap(sq) : false),
       onFreeMove: (from, to) => this.editor?.freeMove(from, to),
     });
     this.board.animationMs = s.animation ? 200 : 0;
     this.updateLevelLabel();
+    this.syncSide();
   }
 
   private dialogsHtml(): string {
     const s = this.settings;
     const opt = (v: string, label: string, cur: string) => `<option value="${v}"${v === cur ? ' selected' : ''}>${label}</option>`;
+    const check = (name: keyof Settings, label: string) =>
+      `<label class="field check"><input type="checkbox" name="${name}"${s[name] ? ' checked' : ''}> ${label}</label>`;
     return `
       <dialog class="dlg dlg-io" aria-labelledby="io-title">
         <form method="dialog" class="dlg-body">
           <h2 id="io-title">Import or export</h2>
           <label class="field">
-            <span>Paste a FEN position or a PGN game</span>
-            <textarea name="text" rows="6" spellcheck="false" placeholder="rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"></textarea>
+            <span>Paste a position (FEN) or a whole game (PGN)</span>
+            <textarea name="text" rows="5" spellcheck="false" placeholder="rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"></textarea>
           </label>
           <p class="io-error" role="alert"></p>
           <div class="dlg-actions">
-            <button type="button" class="primary" data-io="load">Load</button>
-            <button type="button" data-io="copy-fen">Copy FEN</button>
-            <button type="button" data-io="copy-pgn">Copy PGN</button>
-            <button value="close">Close</button>
+            <button type="button" class="primary" data-io="load">Load it</button>
+            <button type="button" data-io="copy-fen">Copy position</button>
+            <button type="button" data-io="copy-pgn">Copy game</button>
+            <button value="close" class="ghost">Close</button>
           </div>
           <label class="field">
             <span>Current position (FEN)</span>
@@ -226,23 +311,30 @@ export class App {
       <dialog class="dlg dlg-settings" aria-labelledby="settings-title">
         <form method="dialog" class="dlg-body">
           <h2 id="settings-title">Settings</h2>
-          <label class="field row"><span>Thinking time per position</span>
-            <select name="think">${THINK_TIMES.map((t) => opt(t.id, t.ms ? `${t.label} (${t.ms / 1000}s)` : t.label, s.think)).join('')}</select></label>
-          <label class="field row"><span>Engine lines shown</span>
+          <h3>Suggestions</h3>
+          <label class="field row"><span>Thinking time</span>
+            <select name="think">${THINK_TIMES.map((t) => opt(t.id, THINK_LABEL[t.id], s.think)).join('')}</select></label>
+          <label class="field row"><span>Arrows</span>
+            <select name="arrows">${opt('best', 'Just the suggestion', s.arrows)}${opt('lines', 'All engine lines', s.arrows)}${opt('off', 'No arrows', s.arrows)}</select></label>
+          <label class="field row"><span>Engine lines</span>
             <select name="lines">${[1, 2, 3, 4, 5].map((n) => opt(String(n), String(n), String(s.lines))).join('')}</select></label>
-          <label class="field row"><span>Suggest moves for</span>
-            <select name="suggestFor">${opt('both', 'Both sides', s.suggestFor)}${opt('w', 'White only', s.suggestFor)}${opt('b', 'Black only', s.suggestFor)}</select></label>
-          <label class="field row"><span>Arrows on the board</span>
-            <select name="arrows">${opt('best', 'Suggested move', s.arrows)}${opt('lines', 'All engine lines', s.arrows)}${opt('off', 'None', s.arrows)}</select></label>
+          ${check('showOpponent', "Show my opponent's best move too")}
+          <h3>Move badges</h3>
+          ${check('grades', 'Give every move a badge (Best, Mistake, Blunder…)')}
+          <div class="field gen">
+            <div class="gen-head"><label for="generosity">How easy badges are to get</label><output class="gen-word" for="generosity"></output></div>
+            <input id="generosity" name="generosity" class="range" type="range" min="0" max="100" step="5" value="${s.generosity}">
+            <div class="gen-scale" aria-hidden="true"><span>Tough</span><span>Generous</span></div>
+            <p class="gen-note">Slide right for more brilliant, great, best and book moves.</p>
+            <div class="gen-counts" aria-live="polite"></div>
+          </div>
+          <label class="field row"><span>Badge style</span>
+            <select name="badges">${opt('glossy', 'Glossy', s.badges)}${opt('flat', 'Flat', s.badges)}</select></label>
+          <h3>Board</h3>
           <label class="field row"><span>Board colors</span>
             <select name="theme">${opt('green', 'Green', s.theme)}${opt('walnut', 'Walnut', s.theme)}${opt('slate', 'Slate', s.theme)}</select></label>
-          <label class="field row"><span>Pieces</span>
-            <select name="pieces">${opt('neo', 'Neo', s.pieces)}${opt('classic', 'Classic', s.pieces)}</select></label>
-          <label class="field row"><span>Move badges</span>
-            <select name="badges">${opt('glossy', 'Glossy', s.badges)}${opt('flat', 'Flat', s.badges)}</select></label>
-          <label class="field check"><input type="checkbox" name="grades"${s.grades ? ' checked' : ''}> Grade each move (Best, Mistake, Blunder…)</label>
-          <label class="field check"><input type="checkbox" name="sound"${s.sound ? ' checked' : ''}> Move sounds</label>
-          <label class="field check"><input type="checkbox" name="animation"${s.animation ? ' checked' : ''}> Animate pieces</label>
+          ${check('sound', 'Move sounds')}
+          ${check('animation', 'Animate pieces')}
           <p class="fine">Engine: <span class="engine-name">Stockfish</span>, running in your browser. Nothing is sent to a server.</p>
           <div class="dlg-actions"><button value="close" class="primary">Done</button></div>
         </form>
@@ -260,7 +352,11 @@ export class App {
           this.board.flip();
           this.settings.orientation = this.board.getOrientation();
           saveSettings(this.settings);
+          this.editor?.renderTrays();
           this.updateEvalBar();
+          break;
+        case 'side':
+          this.setSide(btn.dataset.side as Side);
           break;
         case 'start':
           this.navigate(0);
@@ -278,40 +374,41 @@ export class App {
           if (this.game.takeBack()) this.refresh({ animate: true });
           break;
         case 'play':
-          if (this.pick) this.playUci(this.pick.move);
+          if (this.shown) this.playUci(this.shown.uci);
           break;
         case 'stop':
           this.analyzer.stop();
           break;
         case 'more':
           this.q('.suggest').classList.toggle('expanded');
-          btn.textContent = this.q('.suggest').classList.contains('expanded') ? 'Show fewer reasons' : 'Show all reasons';
+          this.renderMoreButton();
+          break;
+        case 'peek':
+          this.settings.showOpponent = !this.settings.showOpponent;
+          saveSettings(this.settings);
+          this.q<HTMLInputElement>('.dlg-settings [name="showOpponent"]').checked = this.settings.showOpponent;
+          this.renderAnalysis();
           break;
         case 'new':
-          // Two clicks instead of confirm(), which sandboxed frames (the bookmarklet window) may block.
-          if (this.game.plies.length > 6 && btn.dataset.armed !== '1') {
-            btn.dataset.armed = '1';
-            btn.textContent = 'Click again to clear';
-            window.setTimeout(() => {
-              btn.dataset.armed = '';
-              btn.textContent = 'New game';
-            }, 3000);
-            return;
-          }
-          btn.dataset.armed = '';
-          btn.textContent = 'New game';
-          this.game.reset();
-          this.engine.newGame();
-          this.grades.clear();
-          this.refresh({ animate: true });
+          this.newGame(btn);
           break;
         case 'edit':
           this.openEditor();
+          break;
+        case 'ed-done':
+          if (this.editor) {
+            this.editorProblem = this.editor.finish();
+            this.renderTurn();
+          }
+          break;
+        case 'ed-cancel':
+          this.editor?.cancel();
           break;
         case 'io':
           this.openIo();
           break;
         case 'settings':
+          this.renderBadgeCounts();
           (this.q('.dlg-settings') as HTMLDialogElement).showModal();
           break;
         case 'goto':
@@ -351,11 +448,23 @@ export class App {
       this.drawArrows();
     });
 
-    // Settings dialog applies changes immediately.
+    // Settings apply as soon as they change.
     const sf = this.q<HTMLFormElement>('.dlg-settings form');
+    const gen = sf.querySelector<HTMLInputElement>('[name="generosity"]')!;
+    gen.addEventListener('input', () => {
+      this.settings.generosity = Number(gen.value);
+      this.updateGenerosityLabel();
+      // Grades come from analysis we already have, so regrading is instant.
+      this.grades.clear();
+      this.updateGrades();
+      this.renderGrades();
+      this.renderBadgeCounts();
+    });
+    this.updateGenerosityLabel();
     sf.addEventListener('change', (e) => {
       const t = e.target as HTMLInputElement | HTMLSelectElement;
       const s = this.settings;
+      const on = (t as HTMLInputElement).checked;
       switch (t.name) {
         case 'think':
           s.think = t.value as Settings['think'];
@@ -365,8 +474,8 @@ export class App {
           s.lines = Number(t.value);
           this.startAnalysis();
           break;
-        case 'suggestFor':
-          s.suggestFor = t.value as Settings['suggestFor'];
+        case 'showOpponent':
+          s.showOpponent = on;
           this.renderAnalysis();
           break;
         case 'arrows':
@@ -377,26 +486,23 @@ export class App {
           s.theme = t.value as Settings['theme'];
           this.root.dataset.theme = document.documentElement.dataset.theme = s.theme;
           break;
-        case 'pieces':
-          s.pieces = t.value as Settings['pieces'];
-          applyPieceSet(s.pieces);
-          break;
         case 'badges':
           s.badges = t.value as Settings['badges'];
           setBadgeStyle(s.badges);
           this.renderGrades();
           this.renderResult();
           this.renderAnalysis();
+          this.renderBadgeCounts();
           break;
         case 'grades':
-          s.grades = (t as HTMLInputElement).checked;
+          s.grades = on;
           this.renderGrades();
           break;
         case 'sound':
-          s.sound = (t as HTMLInputElement).checked;
+          s.sound = on;
           break;
         case 'animation':
-          s.animation = (t as HTMLInputElement).checked;
+          s.animation = on;
           this.board.animationMs = s.animation ? 200 : 0;
           break;
       }
@@ -416,7 +522,6 @@ export class App {
         if (msg) err.textContent = msg;
         else {
           io.close();
-          // Closing returns focus to the button at the bottom; show the suggestion instead.
           requestAnimationFrame(() => (this.q('.panel').scrollTop = 0));
         }
       } else if (b.dataset.io === 'copy-fen') {
@@ -447,8 +552,8 @@ export class App {
           this.q<HTMLButtonElement>('[data-act="flip"]').click();
           break;
         case ' ':
-          if (t.closest('button')) return;
-          if (this.pick) this.playUci(this.pick.move);
+          if (t.closest('button, summary')) return;
+          if (this.shown) this.playUci(this.shown.uci);
           break;
         default:
           return;
@@ -464,16 +569,59 @@ export class App {
     }
   }
 
+  private newGame(btn: HTMLElement) {
+    const label = btn.querySelector('.lbl') ?? btn;
+    // Two clicks instead of confirm(), which sandboxed frames (the bookmarklet window) may block.
+    if (this.game.plies.length > 6 && !this.outcome() && btn.dataset.armed !== '1') {
+      btn.dataset.armed = '1';
+      label.textContent = 'Tap again to clear';
+      window.setTimeout(() => {
+        btn.dataset.armed = '';
+        if (btn.isConnected) label.textContent = 'New game';
+      }, 3000);
+      return;
+    }
+    btn.dataset.armed = '';
+    if (btn.closest('.game')) label.textContent = 'New game';
+    this.game.reset();
+    this.engine.newGame();
+    this.grades.clear();
+    this.refresh({ animate: true });
+  }
+
+  private setSide(side: Side) {
+    if (this.settings.side === side) return;
+    this.settings.side = side;
+    // Your pieces go at the bottom.
+    this.settings.orientation = side;
+    saveSettings(this.settings);
+    this.board.setOrientation(side);
+    this.editor?.renderTrays();
+    this.syncSide();
+    this.renderAnalysis();
+    this.renderLastMove();
+    this.renderMoveList();
+  }
+
+  private syncSide() {
+    this.root.querySelectorAll<HTMLButtonElement>('[data-act="side"]').forEach((b) => {
+      const on = b.dataset.side === this.settings.side;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-checked', String(on));
+    });
+    this.root.dataset.side = this.settings.side;
+  }
+
   private async copy(text: string, btn: HTMLElement) {
     const label = btn.textContent;
     try {
       await navigator.clipboard.writeText(text);
-      btn.textContent = 'Copied';
+      btn.textContent = 'Copied!';
     } catch {
       const ta = this.q<HTMLTextAreaElement>('.dlg-io textarea');
       ta.value = text;
       ta.select();
-      btn.textContent = 'Selected, press Ctrl+C';
+      btn.textContent = 'Selected: press Ctrl+C';
     }
     window.setTimeout(() => (btn.textContent = label), 1500);
   }
@@ -489,13 +637,13 @@ export class App {
       for (let i = parts.length; i < 6; i++) parts.push(defaults[i]);
       fen = parts.join(' ');
       const v = validateFen(fen);
-      if (!v.ok) return `That FEN is not valid: ${v.error}`;
+      if (!v.ok) return `That position doesn't work: ${v.error}`;
       this.game.reset(fen);
     } else {
       try {
         this.game.loadPgn(text);
       } catch (e) {
-        return `That PGN could not be read: ${(e as Error).message}`;
+        return `Couldn't read that game: ${(e as Error).message}`;
       }
     }
     this.grades.clear();
@@ -514,19 +662,25 @@ export class App {
   /* ================= editor ================= */
 
   private openEditor() {
+    if (this.editor) return;
     this.analyzer.stop();
     this.root.classList.add('editing');
     this.board.freeMode = true;
     this.board.setEngineArrows([]);
+    this.board.clearUserDrawings();
     for (const slot of ['grade', 'result-w', 'result-b']) this.board.setBadge(null, '', slot);
+    this.board.setPosition(this.game.fen, { animate: false, lastMove: null, check: null });
     const close = () => {
+      this.editor?.destroy();
       this.editor?.el.remove();
       this.editor = null;
+      this.editorProblem = null;
       this.board.freeMode = false;
-      this.root.classList.remove('editing');
+      this.root.classList.remove('editing', 'placing');
     };
     this.editor = new Editor(
       this.board,
+      { top: this.q('.tray-top'), bottom: this.q('.tray-bottom') },
       this.game.fen,
       (fen) => {
         close();
@@ -540,8 +694,16 @@ export class App {
         this.refresh({ animate: false });
       },
     );
+    this.editor.onEdit = () => {
+      if (!this.editorProblem) return;
+      this.editorProblem = null;
+      this.renderTurn();
+    };
     this.q('.panel').prepend(this.editor.el);
-    this.editor.el.querySelector<HTMLButtonElement>('.tool.active')?.focus();
+    this.q('.panel').scrollTop = 0;
+    this.renderTurn();
+    // On a phone the board sits above the panel: keep the board and its trays in view.
+    this.q('.turn').scrollIntoView({ block: 'nearest' });
   }
 
   /* ================= moves ================= */
@@ -600,6 +762,7 @@ export class App {
     this.saveGame();
     if (o.analyze !== false) this.startAnalysis();
     this.updateGrades();
+    this.renderTurn();
   }
 
   /** The game's outcome at the current move, or null while it goes on. */
@@ -622,8 +785,77 @@ export class App {
     this.q<HTMLButtonElement>('[data-act="start"]').disabled = c === 0;
     this.q<HTMLButtonElement>('[data-act="back"]').disabled = c === 0;
     this.q<HTMLButtonElement>('[data-act="forward"]').disabled = c >= n;
-    this.q<HTMLButtonElement>('[data-act="end"]').disabled = c >= n;
+    this.q<HTMLButtonElement>('.controls [data-act="end"]').disabled = c >= n;
     this.q<HTMLButtonElement>('[data-act="takeback"]').disabled = c === 0 || c !== n;
+  }
+
+  /* ================= turn banner ================= */
+
+  /** The bar above the board: whose turn it is, in that side's colors. */
+  private renderTurn() {
+    const el = this.q('.turn');
+    const side = this.settings.side;
+    let who: string;
+    let color: 'w' | 'b' | 'n';
+    let title: string;
+    let sub = '';
+    let actions = '';
+    if (this.editor) {
+      who = 'edit';
+      color = 'n';
+      title = 'Editing the board';
+      sub = this.editorProblem ?? 'Add, move or remove pieces, then press Done.';
+      actions = '<button type="button" class="ghost" data-act="ed-cancel">Cancel</button><button type="button" class="primary" data-act="ed-done">Done</button>';
+    } else {
+      const fen = this.game.fen;
+      const turn = turnOf(fen);
+      const outcome = this.outcome();
+      if (outcome?.kind === 'checkmate') {
+        const won = outcome.winner === side;
+        who = won ? 'won' : 'lost';
+        color = outcome.winner ?? 'n';
+        title = won ? 'You won!' : 'You lost';
+        sub = won ? 'Checkmate. Nice one!' : 'Checkmate. Get them next time.';
+        actions = '<button type="button" class="primary" data-act="new">Play again</button>';
+      } else if (outcome) {
+        who = 'draw';
+        color = 'n';
+        title = "It's a draw";
+        sub = DRAW_REASON[outcome.kind];
+        actions = '<button type="button" class="primary" data-act="new">Play again</button>';
+      } else {
+        const mine = turn === side;
+        const inCheck = new Chess(fen).inCheck();
+        who = mine ? 'you' : 'them';
+        color = turn;
+        title = mine ? 'Your turn' : "Opponent's turn";
+        if (mine) {
+          const hint = this.shown ? `${this.settings.elo >= ELO_MAX ? 'Best move' : 'Try'}: ${this.shown.san}` : 'Finding your best move…';
+          sub = inCheck ? `You're in check! ${this.shown ? hint : ''}` : hint;
+        } else {
+          sub = inCheck ? "They're in check. " : '';
+          sub += this.settings.showOpponent && this.shown ? `Their best: ${this.shown.san}` : 'Play their move on the board.';
+        }
+      }
+      if (this.game.cursor < this.game.plies.length) {
+        sub = 'You are looking at an earlier move.';
+        actions = '<button type="button" data-act="end">Back to now</button>';
+      }
+    }
+    if (el.dataset.who !== who || el.dataset.color !== color) {
+      // Replay the little pop whenever the turn changes hands.
+      el.classList.remove('bump');
+      void el.offsetWidth;
+      el.classList.add('bump');
+    }
+    el.dataset.who = who;
+    el.dataset.color = color;
+    el.classList.toggle('warn', who === 'edit' && !!this.editorProblem);
+    this.q('.turn-piece').style.backgroundImage = color === 'n' ? '' : pieceUrl(`${color}k` as PieceCode);
+    this.q('.turn-title').textContent = title;
+    this.q('.turn-sub').textContent = sub;
+    const act = this.q('.turn-actions');
+    if (act.innerHTML !== actions) act.innerHTML = actions;
   }
 
   /* ================= analysis ================= */
@@ -681,9 +913,8 @@ export class App {
     this.renderAnalysis();
   }
 
-  private suggestionVisible(): boolean {
-    const f = this.settings.suggestFor;
-    return f === 'both' || f === turnOf(this.game.fen);
+  private myTurn(): boolean {
+    return turnOf(this.game.fen) === this.settings.side;
   }
 
   private updateEvalBar() {
@@ -704,10 +935,18 @@ export class App {
     this.evalbar.set(top ? toWhite(lineScore(top), turn) : null, this.board.getOrientation());
   }
 
+  private renderMoreButton() {
+    const suggest = this.q('.suggest');
+    const more = this.q<HTMLButtonElement>('[data-act="more"]');
+    const extra = suggest.querySelectorAll('.reasons li').length > 2 || !!this.q('.suggest-line').textContent;
+    more.hidden = !extra;
+    more.textContent = suggest.classList.contains('expanded') ? 'Show less' : 'Tell me more';
+  }
+
   private renderAnalysis() {
     const fen = this.game.fen;
-    const chess = new Chess(fen);
-    const turn = chess.turn();
+    const turn = turnOf(fen);
+    const side = this.settings.side;
     const r = this.current;
     this.updateEvalBar();
 
@@ -719,111 +958,127 @@ export class App {
     const lineEl = this.q('.suggest-line');
     const playBtn = this.q<HTMLButtonElement>('[data-act="play"]');
     const stopBtn = this.q<HTMLButtonElement>('[data-act="stop"]');
-    const moreBtn = this.q<HTMLButtonElement>('[data-act="more"]');
+    const peekShow = this.q<HTMLButtonElement>('.peek-show');
+    const peekHide = this.q<HTMLButtonElement>('.head-link[data-act="peek"]');
     const depthEl = this.q('.depth');
     const suggest = this.q('.suggest');
 
     const searching = this.analyzer.isSearching();
     stopBtn.hidden = !(searching && this.settings.think === 'infinite');
-    depthEl.textContent = r && r.depth ? `Depth ${r.depth}${r.nps ? `, ${compactNumber(r.nps)} positions/s` : ''}` : '';
+    depthEl.textContent = r && r.depth ? `Depth ${r.depth}` : '';
+    depthEl.title = r?.nps ? `${compactNumber(r.nps)} positions per second` : '';
     suggest.classList.toggle('thinking', searching);
 
-    const reset = (title: string, message: string) => {
-      forEl.textContent = title;
-      hero.innerHTML = '';
-      heroEval.textContent = '';
-      verdictEl.textContent = message;
-      reasonsEl.innerHTML = '';
-      lineEl.textContent = '';
-      moreBtn.hidden = true;
-      playBtn.disabled = true;
-      playBtn.textContent = 'Play move';
+    const mine = this.myTurn();
+    suggest.dataset.who = mine ? 'you' : 'them';
+    this.shown = null;
+    hero.innerHTML = '';
+    heroEval.textContent = '';
+    heroEval.className = 'hero-eval';
+    verdictEl.textContent = '';
+    reasonsEl.innerHTML = '';
+    lineEl.textContent = '';
+    playBtn.hidden = false;
+    playBtn.disabled = true;
+    playBtn.textContent = 'Play it';
+    peekShow.hidden = true;
+    peekHide.hidden = true;
+    this.q('.arrow-key').hidden = true;
+    depthEl.hidden = !mine;
+    const finish = () => {
+      this.renderMoreButton();
+      this.renderLines();
+      this.drawArrows();
+      this.renderTurn();
     };
 
     const outcome = this.outcome();
-    playBtn.hidden = !!outcome;
     if (outcome) {
-      const msg = {
-        checkmate: `Checkmate. ${SIDE[outcome.winner ?? 'w']} wins.`,
-        stalemate: `Stalemate. ${SIDE[turn]} has no legal move, so the game is a draw.`,
-        insufficient: 'Draw: neither side has enough material to checkmate.',
-        repetition: 'Draw by threefold repetition: the same position has come up three times.',
-        fifty: 'Draw by the fifty-move rule.',
-      }[outcome.kind];
-      reset('Game over', msg);
-      const score = outcome.kind === 'checkmate' ? (outcome.winner === 'w' ? '1–0' : '0–1') : '½–½';
-      hero.innerHTML = `<span class="hero-result">${resultIcon(outcome.kind === 'checkmate' ? 'winner' : 'draw', 46)}${score}</span>`;
-      this.renderLines();
-      this.drawArrows();
+      const won = outcome.kind === 'checkmate' && outcome.winner === side;
+      suggest.dataset.who = 'over';
+      forEl.textContent = 'Game over';
+      const title = outcome.kind === 'checkmate' ? (won ? 'You won!' : 'You lost') : 'Draw';
+      hero.innerHTML = `<span class="hero-result">${resultIcon(outcome.kind === 'checkmate' ? (won ? 'winner' : outcome.winner === 'w' ? 'checkmate-black' : 'checkmate-white') : 'draw', 40)}${title}</span>`;
+      verdictEl.textContent = outcome.kind === 'checkmate' ? `Checkmate. ${SIDE[outcome.winner ?? 'w']} wins.` : DRAW_REASON[outcome.kind];
+      playBtn.hidden = true;
+      finish();
       return;
     }
 
-    if (!this.suggestionVisible()) {
-      reset(
-        `${SIDE[turn]} to move`,
-        `Make ${SIDE[turn]}'s move on the board. The suggestion for ${SIDE[turn === 'w' ? 'b' : 'w']} appears after it.`,
-      );
-      this.renderLines();
-      this.drawArrows();
+    if (!mine && !this.settings.showOpponent) {
+      forEl.textContent = 'Their move';
+      hero.innerHTML = '<span class="hero-wait">Waiting for them</span>';
+      verdictEl.textContent = "Make your opponent's move on the board, and I'll show you the best reply.";
+      playBtn.hidden = true;
+      peekShow.hidden = false;
+      finish();
       return;
     }
 
-    const eloLabel = this.settings.elo >= ELO_MAX ? 'Best move' : `Move at ${this.settings.elo}`;
-    forEl.textContent = `${eloLabel} for ${SIDE[turn]}`;
+    if (mine) forEl.textContent = this.settings.elo >= ELO_MAX ? 'Your best move' : 'Try this';
+    else {
+      forEl.textContent = 'Their best move';
+      peekHide.hidden = false;
+    }
 
-    if (!r || !this.pick) {
+    // Your turn: the move for your chosen strength. Their turn: the engine's best.
+    let uci: string | null = null;
+    let score: Score | null = null;
+    if (r && mine && this.pick) {
+      uci = this.pick.move;
+      score = this.pickScore ?? (this.pick.rank === 0 && r.lines[0]?.pv[0] === uci ? lineScore(r.lines[0]) : null);
+    } else if (r && !mine && r.lines[0]) {
+      uci = r.lines[0].pv[0];
+      score = lineScore(r.lines[0]);
+    }
+
+    if (!r || !uci) {
       hero.innerHTML = '<span class="hero-wait">Thinking</span>';
-      heroEval.textContent = '';
-      verdictEl.textContent = this.engine.status === 'error' ? 'The engine could not start.' : '';
-      reasonsEl.innerHTML = '';
-      lineEl.textContent = '';
-      moreBtn.hidden = true;
-      playBtn.disabled = true;
-      this.renderLines();
-      this.drawArrows();
+      verdictEl.textContent = this.engine.status === 'error' ? "The engine couldn't start. Try reloading the page." : '';
+      finish();
       return;
     }
 
-    const pick = this.pick;
-    const san = pvToSan(fen, [pick.move], 1)[0] ?? pick.move;
+    const san = pvToSan(fen, [uci], 1)[0] ?? uci;
+    this.shown = { uci, san };
     hero.innerHTML = figurine(san, turn);
-    const score = this.pickScore ?? (pick.rank === 0 && r.lines[0]?.pv[0] === pick.move ? lineScore(r.lines[0]) : null);
-    heroEval.textContent = score ? formatScore(toWhite(score, turn)) : '';
-    heroEval.className = `hero-eval ${score && (toWhite(score, turn).mate ?? toWhite(score, turn).cp ?? 0) < 0 ? 'neg' : 'pos'}`;
+    if (score) {
+      const w = toWhite(score, turn);
+      heroEval.textContent = formatScore(w);
+      heroEval.classList.add((w.mate ?? w.cp ?? 0) < 0 ? 'neg' : 'pos');
+      heroEval.title = 'Evaluation from White’s side';
+    }
     playBtn.disabled = false;
-    playBtn.textContent = `Play ${san}`;
+    playBtn.textContent = mine ? `Play ${san}` : `Play ${san} for them`;
 
-    // Explanation: recompute only when the move, its score bucket or completion changes.
+    // Explanation: recompute only when the move, its score or completion changes.
     const engineBest = r.lines[0];
-    const key = `${fenKey(fen)}|${pick.move}|${score ? formatScore(score) : '?'}|${r.done}|${engineBest?.pv[0]}`;
+    const key = `${fenKey(fen)}|${uci}|${score ? formatScore(score) : '?'}|${r.done}|${engineBest?.pv[0]}`;
     if (!this.explained || this.explained.key !== key) {
-      const pvLine = r.lines.find((l) => l.pv[0] === pick.move);
+      const pvLine = r.lines.find((l) => l.pv[0] === uci);
       const last = this.game.lastPly;
       this.explained = {
         key,
         value: explainMove({
           fen,
-          uci: pick.move,
+          uci,
           pv: pvLine?.pv,
           score: score ?? undefined,
-          engineBest: engineBest && engineBest.pv[0] !== pick.move ? { uci: engineBest.pv[0], score: lineScore(engineBest) } : undefined,
-          alternatives: r.lines.filter((l) => l.pv[0] !== pick.move).map((l) => ({ uci: l.pv[0], score: lineScore(l) })),
+          engineBest: engineBest && engineBest.pv[0] !== uci ? { uci: engineBest.pv[0], score: lineScore(engineBest) } : undefined,
+          alternatives: r.lines.filter((l) => l.pv[0] !== uci).map((l) => ({ uci: l.pv[0], score: lineScore(l) })),
           lastMove: last ? { to: last.to, captured: last.captured } : undefined,
         }),
       };
     }
     const ex = this.explained.value;
-    verdictEl.textContent = score ? `${verdict(toWhite(score, turn))} after ${san}.` : '';
+    verdictEl.textContent = score ? casualVerdict(toWhite(score, turn), side) : '';
     reasonsEl.innerHTML = ex.reasons
       .map((x) => `<li data-kind="${x.kind}">${reasonMark(x.kind, turn)}<span>${esc(x.text)}</span></li>`)
       .join('');
-    const limit = this.mode === 'embed' ? 2 : 4;
-    moreBtn.hidden = ex.reasons.length <= limit;
-    suggest.style.setProperty('--reason-limit', String(limit));
-    lineEl.innerHTML = ex.line ? `<span class="line-label">Expected line</span> ${esc(ex.line)}` : '';
-
-    this.renderLines();
-    this.drawArrows();
+    lineEl.innerHTML = ex.line ? `<span class="line-label">What might happen next:</span> ${esc(ex.line)}` : '';
+    // Two arrows on the board: say which is which.
+    this.q('.arrow-key').hidden = !(mine && engineBest && engineBest.pv[0] !== uci && this.settings.arrows !== 'off');
+    finish();
   }
 
   private renderLines() {
@@ -831,11 +1086,11 @@ export class App {
     const r = this.current;
     const fen = this.game.fen;
     const turn = turnOf(fen);
-    if (!r || !r.lines.length || !this.suggestionVisible() && this.settings.suggestFor !== 'both') {
-      list.innerHTML = r?.lines.length ? '' : '<li class="empty">Lines appear here as the engine thinks.</li>';
-      if (!r?.lines.length) return;
+    if (!r || !r.lines.length) {
+      list.innerHTML = '<li class="empty">Lines show up here while the engine thinks.</li>';
+      return;
     }
-    const lines = r!.lines.slice(0, this.settings.lines);
+    const lines = r.lines.slice(0, this.settings.lines);
     list.innerHTML = lines
       .map((l: EngineLine, i) => {
         const s = toWhite(lineScore(l), turn);
@@ -850,30 +1105,32 @@ export class App {
     if (this.editor) return;
     const arrows: Arrow[] = [];
     const r = this.current;
-    if (r && !this.outcome() && this.settings.arrows !== 'off' && this.suggestionVisible()) {
+    const mine = this.myTurn();
+    if (r && !this.outcome() && this.settings.arrows !== 'off') {
       if (this.hoverLine !== null && r.lines[this.hoverLine]) {
         const pv = r.lines[this.hoverLine].pv;
         const first = parseUci(pv[0]);
         arrows.push({ from: first.from, to: first.to, color: COLORS.line, width: 15, opacity: 0.9 });
         if (pv[1]) {
           const reply = parseUci(pv[1]);
-          arrows.push({ from: reply.from, to: reply.to, color: COLORS.line, width: 10, opacity: 0.5, dashed: true });
+          arrows.push({ from: reply.from, to: reply.to, color: COLORS.line, width: 10, opacity: 0.55, dashed: true });
         }
-      } else {
-        if (this.pick) {
-          const m = parseUci(this.pick.move);
-          arrows.push({ from: m.from, to: m.to, color: COLORS.pick, width: 16, opacity: 0.92 });
+      } else if (mine || this.settings.showOpponent) {
+        const main = this.shown?.uci;
+        if (main) {
+          const m = parseUci(main);
+          arrows.push({ from: m.from, to: m.to, color: mine ? COLORS.pick : COLORS.them, width: 16, opacity: 0.95 });
         }
         const best = r.lines[0];
-        if (best && this.pick && best.pv[0] !== this.pick.move) {
+        if (mine && best && main && best.pv[0] !== main) {
           const m = parseUci(best.pv[0]);
-          arrows.push({ from: m.from, to: m.to, color: COLORS.engine, width: 11, opacity: 0.75, dashed: true });
+          arrows.push({ from: m.from, to: m.to, color: COLORS.engine, width: 11, opacity: 0.8, dashed: true });
         }
         if (this.settings.arrows === 'lines') {
           r.lines.slice(0, this.settings.lines).forEach((l, i) => {
-            if (l.pv[0] === this.pick?.move || i === 0) return;
+            if (l.pv[0] === main || i === 0) return;
             const m = parseUci(l.pv[0]);
-            arrows.push({ from: m.from, to: m.to, color: COLORS.line, width: 10, opacity: Math.max(0.25, 0.7 - i * 0.12) });
+            arrows.push({ from: m.from, to: m.to, color: COLORS.line, width: 10, opacity: Math.max(0.3, 0.7 - i * 0.12) });
           });
         }
       }
@@ -909,14 +1166,17 @@ export class App {
         before: before.lines,
         after: after?.lines ?? [],
         inBook: isBookPosition(ply.fenAfter),
+        generosity: this.settings.generosity / 100,
       });
       if (g) {
         this.grades.set(key, g);
         changed = true;
       }
     }
-    if (changed) this.renderGrades();
-    else this.renderLastMove();
+    if (changed) {
+      this.renderGrades();
+      if ((this.q('.dlg-settings') as HTMLDialogElement).open) this.renderBadgeCounts();
+    } else this.renderLastMove();
   }
 
   private renderGrades() {
@@ -929,91 +1189,97 @@ export class App {
     return p ? this.grades.get(this.gradeKey(p.fenBefore, p.uci)) : undefined;
   }
 
+  private updateGenerosityLabel() {
+    const g = this.settings.generosity;
+    this.q('.gen-word').textContent = generosityWord(g);
+    this.q<HTMLInputElement>('#generosity').style.setProperty('--fill', `${g}%`);
+  }
+
+  /** How many of the generous grades this game has at the current setting. */
+  private renderBadgeCounts() {
+    const el = this.q('.gen-counts');
+    const counts = new Map<Grade, number>(GENEROUS_GRADES.map((g) => [g, 0]));
+    let graded = 0;
+    this.game.plies.forEach((_, i) => {
+      const g = this.gradeOf(i);
+      if (!g) return;
+      graded++;
+      if (counts.has(g.grade)) counts.set(g.grade, counts.get(g.grade)! + 1);
+    });
+    if (!graded) {
+      el.innerHTML = '<p class="gen-empty">Play a few moves to see how many badges this game gets.</p>';
+      return;
+    }
+    el.innerHTML =
+      `<span class="gen-in">In this game:</span>` +
+      GENEROUS_GRADES.map(
+        (g) => `<span class="gc" title="${GRADE_TITLE[g]}">${gradeIcon(g, 20)}<b>${counts.get(g)}</b><span>${GRADE_TITLE[g].replace(/!+$/, '')}</span></span>`,
+      ).join('');
+  }
+
   private renderLastMove() {
     const el = this.q('.lastmove');
     const ply = this.game.lastPly;
-    if (!ply || !this.settings.grades) {
+    if (!ply || !this.settings.grades || this.editor) {
       el.hidden = true;
-      this.board.setBadge(null);
+      if (!this.editor) this.board.setBadge(null);
       return;
     }
+    const you = ply.color === this.settings.side;
+    const who = you ? 'You played' : 'They played';
     const g = this.gradeOf(this.game.cursor - 1);
     el.hidden = false;
     if (!g) {
-      el.innerHTML = `<p class="lastmove-wait">Checking ${esc(ply.san)}…</p>`;
+      el.removeAttribute('data-grade');
+      el.innerHTML = `<p class="lastmove-wait">${who} ${figurine(ply.san, ply.color)}. Checking it…</p>`;
       this.board.setBadge(null);
       return;
     }
     this.board.setBadge(ply.to, gradeIcon(g.grade, 30));
     const bestSan = pvToSan(ply.fenBefore, [g.bestMove], 1)[0] ?? g.bestMove;
-    const text = this.gradeSentence(g, bestSan, ply.fenAfter);
-    el.innerHTML = `<div class="lastmove-row">${gradeIcon(g.grade, 28)}<div><p class="lastmove-title"><strong>${esc(ply.san)}</strong> ${esc(this.gradePhrase(g.grade))}</p><p class="lastmove-text">${esc(text)}</p></div></div>`;
+    const text = this.gradeSentence(g, bestSan, ply.fenAfter, you);
+    el.innerHTML = `<div class="lastmove-row">${gradeIcon(g.grade, 34)}<div><p class="lastmove-title"><span class="who">${who}</span> ${figurine(ply.san, ply.color)} <span class="grade-word" style="--g:${GRADE_COLOR[g.grade]}">${GRADE_TITLE[g.grade]}</span></p><p class="lastmove-text">${esc(text)}</p></div></div>`;
     el.dataset.grade = g.grade;
   }
 
-  private gradePhrase(g: Grade): string {
-    switch (g) {
-      case 'brilliant':
-        return 'is brilliant';
-      case 'great':
-        return 'is a great move';
-      case 'best':
-        return 'is the best move';
-      case 'excellent':
-        return 'is excellent';
-      case 'good':
-        return 'is good';
-      case 'book':
-        return 'is a book move';
-      case 'interesting':
-        return 'is an interesting try';
-      case 'inaccuracy':
-        return 'is an inaccuracy';
-      case 'mistake':
-        return 'is a mistake';
-      case 'blunder':
-        return 'is a blunder';
-      case 'miss':
-        return 'misses a win';
-      case 'forced':
-        return 'was the only legal move';
-    }
-  }
-
-  private gradeSentence(g: GradeResult, bestSan: string, fenAfter: string): string {
-    const mover = turnOf(fenAfter) === 'w' ? 'b' : 'w';
-    const evalText = formatScore(toWhite(g.playedScore, mover));
+  private gradeSentence(g: GradeResult, bestSan: string, fenAfter: string, you: boolean): string {
     switch (g.grade) {
       case 'brilliant':
-        return `A sacrifice that works: the engine still rates the position ${evalText}.`;
+        return you ? 'You gave up material and it works. Wow!' : 'They gave up material, and it works. Watch out.';
       case 'great':
-        return `The only move that keeps the evaluation (${evalText}). Everything else is clearly worse.`;
+        return you ? 'The only move that holds. Nicely found!' : 'They found the only move that holds.';
       case 'best':
-        return `Exactly what the engine would play. Evaluation ${evalText}.`;
+        return 'Exactly what the engine would play.';
       case 'excellent':
-        return `Nearly as strong as the engine's ${bestSan}. Evaluation ${evalText}.`;
+        return `Almost perfect. ${bestSan} was a hair better.`;
       case 'good':
-        return `A solid move. ${bestSan} was a little stronger.`;
+        return `Solid. ${bestSan} was a bit stronger.`;
       case 'book': {
         const name = openingName(this.game.fens());
-        return name ? `Known opening theory: ${name}.` : 'Known opening theory.';
+        return name ? `A known opening move (${name}).` : 'A known opening move.';
       }
       case 'forced':
         return 'There was nothing else to play.';
       case 'interesting':
-        return `It gives up material for activity. The position stays playable (${evalText}), though ${bestSan} was more precise.`;
+        return `Risky: it gives up material for activity. ${bestSan} was safer.`;
       default: {
         const after = this.usable(fenAfter);
         const reply = after?.lines[0]?.pv[0];
-        let why = '';
+        let replyText = '';
         if (reply) {
           const k = `${fenKey(fenAfter)}|${reply}`;
           if (!this.replyText.has(k)) this.replyText.set(k, describeReply(fenAfter, reply, lineScore(after!.lines[0])));
-          why = ` It allows ${this.replyText.get(k)}.`;
+          replyText = this.replyText.get(k)!;
         }
-        const lost = g.grade === 'miss' ? ` ${bestSan} would have kept a winning position.` : ` Best was ${bestSan}.`;
-        const beforeText = formatScore(toWhite(g.bestScore, mover));
-        return `The evaluation goes from ${beforeText} to ${evalText}.${why}${lost}`;
+        if (g.grade === 'miss') {
+          return you ? `So close! ${bestSan} would have kept you winning.` : `They missed ${bestSan}. Phew!`;
+        }
+        if (you) {
+          const start = g.grade === 'inaccuracy' ? 'Not quite.' : g.grade === 'mistake' ? 'Oops.' : 'Ouch!';
+          return `${start}${replyText ? ` That lets them play ${replyText}.` : ''} ${bestSan} was the move.`;
+        }
+        const start = g.grade === 'inaccuracy' ? 'A small slip.' : g.grade === 'mistake' ? 'They slipped up!' : 'Big blunder by them!';
+        return `${start}${replyText ? ` Now you can play ${replyText}.` : ` They should have played ${bestSan}.`}`;
       }
     }
   }
@@ -1032,8 +1298,8 @@ export class App {
       const p = plies[idx];
       const g = this.settings.grades ? this.gradeOf(idx) : undefined;
       const cur = idx === this.game.cursor - 1 ? ' current' : '';
-      const icon = g && g.grade !== 'best' && g.grade !== 'excellent' && g.grade !== 'good' ? gradeIcon(g.grade, 16) : '';
-      return `<button type="button" class="mv${cur}" data-act="goto" data-ply="${idx + 1}"${g ? ` data-grade="${g.grade}" title="${GRADE_LABEL[g.grade]}"` : ''}>${figurine(p.san, p.color)}${icon}</button>`;
+      const icon = g && g.grade !== 'excellent' && g.grade !== 'good' ? gradeIcon(g.grade, 16) : '';
+      return `<button type="button" class="mv${cur}" data-act="goto" data-ply="${idx + 1}"${g ? ` data-grade="${g.grade}" title="${GRADE_TITLE[g.grade]}"` : ''}>${figurine(p.san, p.color)}${icon}</button>`;
     };
     if (startTurn === 'b' && plies.length) {
       html += `<li><span class="mv-no">${no}.</span><span class="mv empty">…</span>${cell(0)}</li>`;
@@ -1044,7 +1310,7 @@ export class App {
       html += `<li><span class="mv-no">${no}.</span>${cell(i)}${plies[i + 1] ? cell(i + 1) : ''}</li>`;
       no++;
     }
-    list.innerHTML = html || '<li class="empty">Drag a piece to make a move. The engine suggests the best reply for whoever is to move.</li>';
+    list.innerHTML = html || '<li class="empty">No moves yet. Drag a piece to make one.</li>';
     // Keep the current move in view by scrolling the list only (not the page or panel).
     const cur = list.querySelector<HTMLElement>('.current');
     if (cur) {
@@ -1057,18 +1323,21 @@ export class App {
     const name = openingName(this.game.fens());
     this.q('.opening').textContent = name ?? '';
 
-    // Accuracy per side, once enough moves are graded.
+    // Accuracy for you and for them, once enough moves are graded.
     const losses: Record<'w' | 'b', number[]> = { w: [], b: [] };
     plies.forEach((p, idx) => {
       const g = this.gradeOf(idx);
       if (g && g.grade !== 'book' && g.grade !== 'forced') losses[p.color].push(g.loss);
     });
-    const acc = (c: 'w' | 'b') => accuracyFromLosses(losses[c]);
-    const aw = acc('w');
-    const ab = acc('b');
+    const side = this.settings.side;
+    const opp = side === 'w' ? 'b' : 'w';
+    const fmt = (c: 'w' | 'b') => {
+      const a = accuracyFromLosses(losses[c]);
+      return a !== null ? `${a.toFixed(0)}%` : '–';
+    };
     this.q('.accuracy').innerHTML =
       this.settings.grades && losses.w.length + losses.b.length >= 4
-        ? `<span>Accuracy</span><span class="acc w">White ${aw !== null ? aw.toFixed(1) : '—'}</span><span class="acc b">Black ${ab !== null ? ab.toFixed(1) : '—'}</span>`
+        ? `<span>Accuracy</span><span class="acc" data-c="${side}">You ${fmt(side)}</span><span class="acc" data-c="${opp}">Them ${fmt(opp)}</span>`
         : '';
   }
 
@@ -1086,7 +1355,8 @@ export class App {
     const el = this.q('.engine-state');
     el.dataset.state = s;
     if (s === 'ready') {
-      el.textContent = `${this.engine.name.replace(/\s+\d{6,}.*$/, '')} ready${this.engine.threads > 1 ? `, ${this.engine.threads} threads` : ''}`;
+      el.textContent = `${this.engine.name.replace(/\s+\d{6,}.*$/, '')} ready`;
+      el.title = this.engine.threads > 1 ? `${this.engine.threads} threads` : '';
       this.q('.engine-name').textContent = this.engine.name;
     } else if (s === 'error') {
       el.textContent = 'Engine failed to start';

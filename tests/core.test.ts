@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { Chess } from 'chess.js';
+import { Chess, validateFen } from 'chess.js';
 import { seeCapture, formatLine, pvToSan, nullMove } from '../src/core/chessutil';
 import { explainMove, describeReply } from '../src/core/explain';
-import { gradeMove, sacrificedMaterial } from '../src/core/classify';
+import { gradeMove, gradingThresholds, sacrificedMaterial } from '../src/core/classify';
+import { presetFen, PRESET_IDS } from '../src/app/editor';
 import { pickMove, levelFor, ELO_MIN, ELO_MAX } from '../src/core/elo';
 import { isBookPosition, openingName } from '../src/core/openings';
 import { winPercent, formatScore, scoreValue } from '../src/core/evaluation';
@@ -115,6 +116,63 @@ describe('grading', () => {
     const fen = 'rnbq1rk1/pppn1ppp/4p3/3pP3/1b1P4/2NB1N2/PPP2PPP/R1BQK2R w KQ - 0 1';
     const g = gradeMove({ fenBefore: fen, uci: 'd3h7', before: [line('c1g5', 80), line('d3h7', 40)], after: [line('g8h7', -40)], inBook: false });
     expect(g?.grade).toBe('interesting');
+  });
+});
+
+describe('badge generosity', () => {
+  const line = (uci: string, cp: number, depth = 14): EngineLine => ({ multipv: 1, depth, seldepth: depth, cp, pv: [uci] });
+  // A late-game position, so the generous "early book" rule stays out of the way.
+  const late = '4k3/8/8/8/8/8/4P3/4K3 w - - 0 20';
+
+  it('defaults to the standard thresholds', () => {
+    expect(gradingThresholds()).toEqual(gradingThresholds(0.5));
+    expect(gradingThresholds(0.5).bestLoss).toBeCloseTo(0.6);
+    expect(gradingThresholds(0.5).earlyBookPlies).toBe(0);
+  });
+  it('gets stricter to the left and more generous to the right', () => {
+    const tough = gradingThresholds(0);
+    const generous = gradingThresholds(1);
+    expect(tough.bestLoss).toBeLessThan(generous.bestLoss);
+    expect(tough.greatGap).toBeGreaterThan(generous.greatGap);
+    expect(tough.brilliantSac).toBeGreaterThan(generous.brilliantSac);
+    expect(tough.bookLoss).toBeLessThan(generous.bookLoss);
+  });
+  it('turns a near-best move into Best only when generous', () => {
+    const input = { fenBefore: late, uci: 'e2e3', before: [line('e2e4', 30), line('e2e3', 22)], after: [line('e8e7', -22)], inBook: false };
+    expect(gradeMove({ ...input, generosity: 0 })?.grade).toBe('excellent');
+    expect(gradeMove({ ...input, generosity: 0.5 })?.grade).toBe('excellent');
+    expect(gradeMove({ ...input, generosity: 1 })?.grade).toBe('best');
+  });
+  it('hands out Great more easily when generous', () => {
+    const input = { fenBefore: late, uci: 'e2e4', before: [line('e2e4', 100), line('e2e3', -20)], after: [line('e8e7', -100)], inBook: false };
+    expect(gradeMove({ ...input, generosity: 0.5 })?.grade).toBe('best');
+    expect(gradeMove({ ...input, generosity: 1 })?.grade).toBe('great');
+  });
+  it('counts accurate early moves as book when generous', () => {
+    const start = new Chess().fen();
+    const input = { fenBefore: start, uci: 'b1c3', before: [line('e2e4', 30), line('b1c3', 20)], after: [line('d7d5', -20)], inBook: false };
+    expect(gradeMove({ ...input, generosity: 0.5 })?.grade).not.toBe('book');
+    expect(gradeMove({ ...input, generosity: 1 })?.grade).toBe('book');
+  });
+});
+
+describe('board editor presets', () => {
+  it('are all legal positions with one king each', () => {
+    expect(PRESET_IDS.length).toBeGreaterThan(5);
+    for (const id of PRESET_IDS) {
+      const fen = presetFen(id)!;
+      expect(fen, id).toBeTruthy();
+      expect(validateFen(fen).ok, `${id}: ${fen}`).toBe(true);
+      const board = fen.split(' ')[0];
+      expect(board.split('K').length - 1, id).toBe(1);
+      expect(board.split('k').length - 1, id).toBe(1);
+    }
+  });
+  it('builds openings from their moves', () => {
+    const c = new Chess();
+    c.move('e4');
+    c.move('c5');
+    expect(presetFen('sicilian')).toBe(c.fen());
   });
 });
 

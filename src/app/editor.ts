@@ -1,13 +1,65 @@
-/** Position editor: place pieces freely, choose side to move and castling rights. */
+/**
+ * Board editor. Pieces live in two trays, one above and one below the board:
+ * drag one onto a square, or tap it and then tap squares. Pieces on the board
+ * can be dragged around, dragged off to remove them, or tapped to pick them up
+ * and tapped again somewhere else. A bin removes whatever you tap.
+ */
 import { Chess, validateFen, type Square } from 'chess.js';
 import { START_FEN } from '../core/chessutil';
 import type { Board } from '../ui/board';
 import { pieceUrl, type PieceCode } from '../ui/pieces';
 
-type Tool = 'hand' | 'erase' | PieceCode;
+type Tool = PieceCode | 'trash' | null;
 
-const PIECES: PieceCode[] = ['wk', 'wq', 'wr', 'wb', 'wn', 'wp', 'bk', 'bq', 'br', 'bb', 'bn', 'bp'];
+const KINDS = ['k', 'q', 'r', 'b', 'n', 'p'] as const;
 const NAMES: Record<string, string> = { k: 'king', q: 'queen', r: 'rook', b: 'bishop', n: 'knight', p: 'pawn' };
+
+/** Positions to start from. Openings are built from their moves so they are always legal. */
+const PRESETS: { group: string; items: { id: string; label: string; fen?: string; moves?: string }[] }[] = [
+  {
+    group: 'Basics',
+    items: [
+      { id: 'start', label: 'Starting position', fen: START_FEN },
+      { id: 'kings', label: 'Just the two kings', fen: '4k3/8/8/8/8/8/8/4K3 w - - 0 1' },
+    ],
+  },
+  {
+    group: 'Openings',
+    items: [
+      { id: 'italian', label: 'Italian Game', moves: 'e4 e5 Nf3 Nc6 Bc4' },
+      { id: 'sicilian', label: 'Sicilian Defense', moves: 'e4 c5' },
+      { id: 'french', label: 'French Defense', moves: 'e4 e6 d4 d5' },
+      { id: 'qgd', label: "Queen's Gambit", moves: 'd4 d5 c4' },
+      { id: 'london', label: 'London System', moves: 'd4 d5 Bf4 Nf6 e3' },
+      { id: 'caro', label: 'Caro-Kann Defense', moves: 'e4 c6 d4 d5' },
+    ],
+  },
+  {
+    group: 'Endgames',
+    items: [
+      { id: 'kp', label: 'King and pawn vs king', fen: '8/8/4k3/8/8/4K3/4P3/8 w - - 0 1' },
+      { id: 'kq', label: 'Checkmate with a queen', fen: '8/8/8/4k3/8/8/8/3QK3 w - - 0 1' },
+      { id: 'kr', label: 'Checkmate with a rook', fen: '8/8/8/4k3/8/8/8/R3K3 w - - 0 1' },
+      { id: 'lucena', label: 'Rook endgame (Lucena)', fen: '1K1k4/1P6/8/8/8/8/r7/2R5 w - - 0 1' },
+    ],
+  },
+];
+
+/** The FEN of a preset. */
+export function presetFen(id: string): string | null {
+  for (const g of PRESETS) {
+    const p = g.items.find((i) => i.id === id);
+    if (!p) continue;
+    if (p.fen) return p.fen;
+    const chess = new Chess();
+    for (const m of p.moves!.split(' ')) chess.move(m);
+    return chess.fen();
+  }
+  return null;
+}
+
+/** Every preset id, for tests. */
+export const PRESET_IDS = PRESETS.flatMap((g) => g.items.map((i) => i.id));
 
 function parsePlacement(fen: string): Map<Square, PieceCode> {
   const out = new Map<Square, PieceCode>();
@@ -28,16 +80,24 @@ function parsePlacement(fen: string): Map<Square, PieceCode> {
   return out;
 }
 
+export interface EditorTrays {
+  top: HTMLElement;
+  bottom: HTMLElement;
+}
+
 export class Editor {
   readonly el: HTMLElement;
   private placement: Map<Square, PieceCode>;
   private turn: 'w' | 'b';
   private castle = { K: true, Q: true, k: true, q: true };
-  private tool: Tool = 'hand';
-  private errorEl: HTMLElement;
+  private tool: Tool = null;
+  private picked: Square | null = null;
+  private ghost: HTMLDivElement | null = null;
+  private trayDrag: { code: PieceCode; x0: number; y0: number; moved: boolean; id: number } | null = null;
 
   constructor(
     private board: Board,
+    private trays: EditorTrays,
     fen: string,
     private onDone: (fen: string) => void,
     private onCancel: () => void,
@@ -45,115 +105,230 @@ export class Editor {
     this.placement = parsePlacement(fen);
     this.turn = fen.split(' ')[1] === 'b' ? 'b' : 'w';
     const rights = fen.split(' ')[2] || '-';
-    this.castle = { K: rights.includes('K'), Q: rights.includes('Q'), k: rights.includes('k'), q: rights.includes('q') };
+    // Castling follows the pieces: it is allowed whenever king and rook are on their home squares.
+    this.castle = { K: true, Q: true, k: true, q: true };
+    if (rights !== '-' && rights !== 'KQkq') {
+      this.castle = { K: rights.includes('K'), Q: rights.includes('Q'), k: rights.includes('k'), q: rights.includes('q') };
+    }
 
     this.el = document.createElement('section');
-    this.el.className = 'editor';
+    this.el.className = 'card editor';
     this.el.innerHTML = `
-      <h2>Set up a position</h2>
-      <p class="hint">Choose a piece and tap squares to place it. Drag pieces to move them, or drag them off the board to remove them.</p>
-      <div class="palette" role="radiogroup" aria-label="Piece to place">
-        <button type="button" class="tool" data-tool="hand" aria-label="Move pieces" title="Move pieces"><svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor" d="M12 2l3 3h-2v4h4V7l3 3-3 3v-2h-4v4h2l-3 3-3-3h2v-4H7v2l-3-3 3-3v2h4V5H9z"/></svg></button>
-        ${PIECES.map(
-          (p) =>
-            `<button type="button" class="tool" data-tool="${p}" aria-label="${p[0] === 'w' ? 'White' : 'Black'} ${NAMES[p[1]]}" title="${p[0] === 'w' ? 'White' : 'Black'} ${NAMES[p[1]]}"><span class="tool-piece" style="background-image:${pieceUrl(p)}"></span></button>`,
-        ).join('')}
-        <button type="button" class="tool" data-tool="erase" aria-label="Remove pieces" title="Remove pieces"><svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor" d="M15.1 3.6l5.3 5.3c.8.8.8 2 0 2.8L12 20h8v2H8.6l-5-5c-.8-.8-.8-2 0-2.8L12.3 3.6c.8-.8 2-.8 2.8 0zM5 15.6l4 4h.2l3.9-3.9-4-4z"/></svg></button>
+      <div class="card-head"><h2>Edit board</h2></div>
+      <ul class="ed-help">
+        <li><strong>Add:</strong> drag a piece from above or below the board, or tap it and then tap squares.</li>
+        <li><strong>Move:</strong> drag pieces around, or tap one and then tap where it goes.</li>
+        <li><strong>Remove:</strong> drag a piece off the board, or pick the bin and tap pieces.</li>
+      </ul>
+      <div class="ed-row">
+        <span class="ed-label">Who moves next?</span>
+        <div class="seg" role="radiogroup" aria-label="Who moves next">
+          <button type="button" role="radio" data-turn="w">White</button>
+          <button type="button" role="radio" data-turn="b">Black</button>
+        </div>
       </div>
-      <div class="editor-options">
-        <fieldset>
-          <legend>Side to move</legend>
-          <label><input type="radio" name="ed-turn" value="w"> White</label>
-          <label><input type="radio" name="ed-turn" value="b"> Black</label>
-        </fieldset>
-        <fieldset>
-          <legend>Castling allowed</legend>
-          <label><input type="checkbox" data-c="K"> White short</label>
-          <label><input type="checkbox" data-c="Q"> White long</label>
-          <label><input type="checkbox" data-c="k"> Black short</label>
-          <label><input type="checkbox" data-c="q"> Black long</label>
-        </fieldset>
-      </div>
-      <div class="editor-actions">
-        <button type="button" data-ed="start">Starting position</button>
+      <label class="ed-row">
+        <span class="ed-label">Start from</span>
+        <select class="ed-preset">
+          <option value="">Pick a position…</option>
+          ${PRESETS.map((g) => `<optgroup label="${g.group}">${g.items.map((i) => `<option value="${i.id}">${i.label}</option>`).join('')}</optgroup>`).join('')}
+        </select>
+      </label>
+      <details class="ed-more">
+        <summary>Castling</summary>
+        <p class="fine">Castling is only possible while the king and that rook are still on their starting squares. Untick a box if one of them has already moved.</p>
+        <div class="ed-castle">
+          <label><input type="checkbox" data-c="K"> White short (O-O)</label>
+          <label><input type="checkbox" data-c="Q"> White long (O-O-O)</label>
+          <label><input type="checkbox" data-c="k"> Black short (O-O)</label>
+          <label><input type="checkbox" data-c="q"> Black long (O-O-O)</label>
+        </div>
+      </details>
+      <div class="ed-actions">
         <button type="button" data-ed="clear">Clear board</button>
-        <button type="button" data-ed="flip">Flip board</button>
-      </div>
-      <p class="editor-error" role="alert"></p>
-      <div class="editor-actions end">
-        <button type="button" class="primary" data-ed="done">Analyze this position</button>
-        <button type="button" data-ed="cancel">Cancel</button>
+        <span class="fine">Press <strong>Done</strong> above the board when you're finished.</span>
       </div>`;
-    this.errorEl = this.el.querySelector('.editor-error')!;
 
-    this.el.querySelectorAll<HTMLButtonElement>('.tool').forEach((b) =>
-      b.addEventListener('click', () => this.setTool(b.dataset.tool as Tool)),
+    this.el.querySelectorAll<HTMLButtonElement>('[data-turn]').forEach((b) =>
+      b.addEventListener('click', () => {
+        this.turn = b.dataset.turn as 'w' | 'b';
+        this.syncControls();
+        this.sync();
+      }),
     );
-    this.el.querySelectorAll<HTMLInputElement>('input[name="ed-turn"]').forEach((r) => {
-      r.checked = r.value === this.turn;
-      r.addEventListener('change', () => {
-        this.turn = r.value as 'w' | 'b';
-        this.sync();
-      });
-    });
     this.el.querySelectorAll<HTMLInputElement>('input[data-c]').forEach((c) => {
-      const k = c.dataset.c as keyof Editor['castle'];
-      c.checked = this.castle[k];
       c.addEventListener('change', () => {
-        this.castle[k] = c.checked;
+        this.castle[c.dataset.c as keyof Editor['castle']] = c.checked;
         this.sync();
       });
     });
-    this.el.querySelector('[data-ed="start"]')!.addEventListener('click', () => {
-      this.placement = parsePlacement(START_FEN);
-      this.turn = 'w';
-      this.castle = { K: true, Q: true, k: true, q: true };
-      this.syncControls();
-      this.sync();
+    const preset = this.el.querySelector<HTMLSelectElement>('.ed-preset')!;
+    preset.addEventListener('change', () => {
+      const f = presetFen(preset.value);
+      if (f) this.load(f);
     });
-    this.el.querySelector('[data-ed="clear"]')!.addEventListener('click', () => {
-      this.placement = new Map([
-        ['e1', 'wk'],
-        ['e8', 'bk'],
-      ]);
-      this.castle = { K: false, Q: false, k: false, q: false };
-      this.syncControls();
-      this.sync();
-    });
-    this.el.querySelector('[data-ed="flip"]')!.addEventListener('click', () => this.board.flip());
-    this.el.querySelector('[data-ed="done"]')!.addEventListener('click', () => this.finish());
-    this.el.querySelector('[data-ed="cancel"]')!.addEventListener('click', () => this.onCancel());
-    this.setTool('hand');
+    this.el.querySelector('[data-ed="clear"]')!.addEventListener('click', () => this.load('4k3/8/8/8/8/8/8/4K3 w - - 0 1'));
+
+    this.renderTrays();
+    window.addEventListener('pointermove', this.onTrayMove);
+    window.addEventListener('pointerup', this.onTrayUp);
+    window.addEventListener('pointercancel', this.onTrayCancel);
+    this.syncControls();
+    this.sync();
+  }
+
+  destroy() {
+    window.removeEventListener('pointermove', this.onTrayMove);
+    window.removeEventListener('pointerup', this.onTrayUp);
+    window.removeEventListener('pointercancel', this.onTrayCancel);
+    this.ghost?.remove();
+    this.trays.top.innerHTML = '';
+    this.trays.bottom.innerHTML = '';
+    this.board.select(null);
+  }
+
+  /** The trays: the color at the bottom of the board gets the lower tray, with the bin. */
+  renderTrays() {
+    const bottom = this.board.getOrientation();
+    const top = bottom === 'w' ? 'b' : 'w';
+    const tray = (color: 'w' | 'b', bin: boolean) =>
+      KINDS.map((k) => {
+        const code = `${color}${k}` as PieceCode;
+        const name = `${color === 'w' ? 'White' : 'Black'} ${NAMES[k]}`;
+        return `<button type="button" class="spare" data-code="${code}" aria-label="${name}" title="${name}"><span style="background-image:${pieceUrl(code)}"></span></button>`;
+      }).join('') +
+      (bin
+        ? `<button type="button" class="spare bin" data-code="trash" aria-label="Bin: tap pieces to remove them" title="Bin: tap pieces to remove them"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M9 3h6l1 2h4v2H4V5h4zm-3 6h12l-1 12H7z"/></svg></button>`
+        : '');
+    this.trays.top.innerHTML = tray(top, false);
+    this.trays.bottom.innerHTML = tray(bottom, true);
+    for (const el of [this.trays.top, this.trays.bottom]) {
+      el.querySelectorAll<HTMLButtonElement>('.spare').forEach((b) => b.addEventListener('pointerdown', this.onTrayDown));
+    }
+    this.markTool();
+  }
+
+  private load(fen: string) {
+    this.placement = parsePlacement(fen);
+    this.turn = fen.split(' ')[1] === 'b' ? 'b' : 'w';
+    this.castle = { K: true, Q: true, k: true, q: true };
+    this.picked = null;
+    this.syncControls();
     this.sync();
   }
 
   private syncControls() {
-    this.el.querySelectorAll<HTMLInputElement>('input[name="ed-turn"]').forEach((r) => (r.checked = r.value === this.turn));
+    this.el.querySelectorAll<HTMLButtonElement>('[data-turn]').forEach((b) => {
+      const on = b.dataset.turn === this.turn;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-checked', String(on));
+    });
     this.el
       .querySelectorAll<HTMLInputElement>('input[data-c]')
       .forEach((c) => (c.checked = this.castle[c.dataset.c as keyof Editor['castle']]));
   }
 
   private setTool(t: Tool) {
-    this.tool = t;
-    this.el.querySelectorAll<HTMLButtonElement>('.tool').forEach((b) => {
-      const on = b.dataset.tool === t;
-      b.classList.toggle('active', on);
-      b.setAttribute('aria-pressed', String(on));
-    });
+    this.tool = this.tool === t ? null : t;
+    this.picked = null;
+    this.board.select(null);
+    this.markTool();
   }
 
-  /** Board callbacks while editing. */
-  dests(from: Square): Square[] | null {
-    if (this.tool !== 'hand') return null;
-    return this.placement.has(from) ? [] : null;
+  private markTool() {
+    for (const el of [this.trays.top, this.trays.bottom]) {
+      el.querySelectorAll<HTMLButtonElement>('.spare').forEach((b) => {
+        const on = b.dataset.code === this.tool;
+        b.classList.toggle('on', on);
+        b.setAttribute('aria-pressed', String(on));
+      });
+    }
+    this.trays.top.closest('.app')?.classList.toggle('placing', this.tool !== null);
+  }
+
+  /* ---------- trays: tap to choose, drag to drop ---------- */
+
+  private onTrayDown = (e: PointerEvent) => {
+    const btn = e.currentTarget as HTMLButtonElement;
+    const code = btn.dataset.code!;
+    if (e.button !== 0) return;
+    if (code === 'trash') {
+      this.setTool('trash');
+      return;
+    }
+    e.preventDefault();
+    this.trayDrag = { code: code as PieceCode, x0: e.clientX, y0: e.clientY, moved: false, id: e.pointerId };
+  };
+
+  private onTrayMove = (e: PointerEvent) => {
+    const d = this.trayDrag;
+    if (!d || e.pointerId !== d.id) return;
+    if (!d.moved) {
+      if (Math.hypot(e.clientX - d.x0, e.clientY - d.y0) < 5) return;
+      d.moved = true;
+      const size = this.board.el.getBoundingClientRect().width / 8;
+      this.ghost = document.createElement('div');
+      this.ghost.className = 'spare-ghost';
+      this.ghost.style.cssText = `width:${size}px;height:${size}px;background-image:${pieceUrl(d.code)}`;
+      document.body.appendChild(this.ghost);
+    }
+    const g = this.ghost!;
+    const size = g.offsetWidth;
+    g.style.transform = `translate(${e.clientX - size / 2}px, ${e.clientY - size / 2}px)`;
+  };
+
+  private onTrayUp = (e: PointerEvent) => {
+    const d = this.trayDrag;
+    if (!d || e.pointerId !== d.id) return;
+    this.trayDrag = null;
+    if (!d.moved) {
+      this.setTool(d.code);
+      return;
+    }
+    this.ghost?.remove();
+    this.ghost = null;
+    const sq = this.board.squareFromPoint(e.clientX, e.clientY);
+    if (sq) {
+      this.placement.set(sq, d.code);
+      this.picked = null;
+      this.sync();
+    }
+  };
+
+  private onTrayCancel = () => {
+    this.trayDrag = null;
+    this.ghost?.remove();
+    this.ghost = null;
+  };
+
+  /* ---------- board callbacks ---------- */
+
+  dests(): Square[] {
+    return [];
   }
 
   tap(sq: Square): boolean {
-    if (this.tool === 'hand') return false;
-    if (this.tool === 'erase') this.placement.delete(sq);
-    else if (this.placement.get(sq) === this.tool) this.placement.delete(sq);
-    else this.placement.set(sq, this.tool);
+    const here = this.placement.get(sq);
+    if (this.tool === 'trash') {
+      this.placement.delete(sq);
+    } else if (this.tool) {
+      if (here === this.tool) this.placement.delete(sq);
+      else this.placement.set(sq, this.tool);
+    } else if (this.picked) {
+      // Second tap: put the picked-up piece here (or drop it back where it was).
+      const p = this.placement.get(this.picked);
+      if (p && sq !== this.picked) {
+        this.placement.delete(this.picked);
+        this.placement.set(sq, p);
+      }
+      this.picked = null;
+    } else if (here) {
+      this.picked = sq;
+      this.board.select(sq);
+      return true;
+    } else {
+      return true;
+    }
     this.sync();
     return true;
   }
@@ -163,6 +338,7 @@ export class Editor {
     if (!p) return;
     this.placement.delete(from);
     if (to) this.placement.set(to, p);
+    this.picked = null;
     this.sync();
   }
 
@@ -197,9 +373,13 @@ export class Editor {
     return `${rows.join('/')} ${this.turn} ${this.castlingString()} - 0 1`;
   }
 
+  /** Called after every change to the position. */
+  onEdit: (() => void) | null = null;
+
   private sync() {
-    this.errorEl.textContent = '';
+    this.onEdit?.();
     this.board.setPosition(this.fen(), { animate: false });
+    this.board.select(this.picked);
   }
 
   /** Returns a reason the position cannot be analysed, or null if it is fine. */
@@ -209,30 +389,45 @@ export class Editor {
     const bk = pieces.filter((p) => p === 'bk').length;
     if (wk !== 1 || bk !== 1) return 'Each side needs exactly one king.';
     for (const [sq, p] of this.placement) {
-      if (p[1] === 'p' && (sq[1] === '1' || sq[1] === '8')) return `Pawns can't stand on the first or last rank (${sq}).`;
+      if (p[1] === 'p' && (sq[1] === '1' || sq[1] === '8')) return `Pawns can't stand on the first or last row (${sq}).`;
     }
     if (pieces.filter((p) => p[0] === 'w').length > 16 || pieces.filter((p) => p[0] === 'b').length > 16)
       return 'A side can have at most 16 pieces.';
     const fen = this.fen();
     const v = validateFen(fen);
     if (!v.ok) return v.error ?? 'This position is not valid.';
-    // The side that just moved must not be left in check.
-    const flipped = fen.replace(/ [wb] /, ` ${this.turn === 'w' ? 'b' : 'w'} `);
-    try {
-      const c = new Chess(flipped);
-      if (c.inCheck()) return `${this.turn === 'w' ? 'Black' : 'White'} is in check, so it must be ${this.turn === 'w' ? 'Black' : 'White'}'s move. Change the side to move.`;
-    } catch {
-      /* validateFen already passed */
-    }
+    // The side that just moved must not be left in check (finish() fixes the easy case).
+    if (this.inCheck(this.turn === 'w' ? 'b' : 'w')) return 'Both kings are in check. Move a piece so only one of them is.';
     return null;
   }
 
-  private finish() {
-    const p = this.problem();
-    if (p) {
-      this.errorEl.textContent = p;
-      return;
+  private inCheck(turn: 'w' | 'b'): boolean {
+    try {
+      return new Chess(this.fen().replace(/ [wb] /, ` ${turn} `)).inCheck();
+    } catch {
+      return false;
     }
+  }
+
+  /** If only the side that isn't moving is in check, it has to be their move: switch it for them. */
+  private fixTurn() {
+    const other = this.turn === 'w' ? 'b' : 'w';
+    if (this.inCheck(other) && !this.inCheck(this.turn)) {
+      this.turn = other;
+      this.syncControls();
+    }
+  }
+
+  /** Applies the position, or returns why it can't be used yet. */
+  finish(): string | null {
+    this.fixTurn();
+    const p = this.problem();
+    if (p) return p;
     this.onDone(this.fen());
+    return null;
+  }
+
+  cancel() {
+    this.onCancel();
   }
 }

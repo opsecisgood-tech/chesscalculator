@@ -1,6 +1,6 @@
-import '@fontsource/spectral/latin-700.css';
-import '@fontsource/atkinson-hyperlegible-next/latin-400.css';
-import '@fontsource/atkinson-hyperlegible-next/latin-700.css';
+import '@fontsource/nunito/latin-400.css';
+import '@fontsource/nunito/latin-700.css';
+import '@fontsource/nunito/latin-900.css';
 import './bookmarklet.css';
 import { chessCalcLoader } from './embed/loader';
 

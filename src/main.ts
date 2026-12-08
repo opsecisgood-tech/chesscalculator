@@ -1,7 +1,8 @@
-import '@fontsource/spectral/latin-600.css';
-import '@fontsource/spectral/latin-700.css';
-import '@fontsource/atkinson-hyperlegible-next/latin-400.css';
-import '@fontsource/atkinson-hyperlegible-next/latin-700.css';
+import '@fontsource/nunito/latin-400.css';
+import '@fontsource/nunito/latin-600.css';
+import '@fontsource/nunito/latin-700.css';
+import '@fontsource/nunito/latin-800.css';
+import '@fontsource/nunito/latin-900.css';
 import './styles.css';
 import { App, type Mode } from './app/app';
 
