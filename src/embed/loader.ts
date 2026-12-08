@@ -7,6 +7,8 @@
  * on, with the compact app inside an iframe (served from the app's own site,
  * so the engine and storage work no matter which page hosts the window).
  * Clicking the bookmarklet again hides or shows the window.
+ *
+ * The styles avoid "%" so the bookmarklet needs no percent-encoding.
  */
 export function chessCalcLoader(embedUrl: string): void {
   const ID = 'chesscalc-widget';
@@ -52,8 +54,8 @@ export function chessCalcLoader(embedUrl: string): void {
     .bar button{all:unset;cursor:pointer;width:26px;height:26px;border-radius:6px;display:grid;place-items:center;color:#f0ece6;font-size:16px;line-height:1}
     .bar button:hover{background:#423e3a}
     .bar button:focus-visible{outline:2px solid #f0a33a}
-    iframe{border:0;display:block;width:100%;background:#23221f;flex:1}
-    .grip{position:absolute;right:0;bottom:0;width:18px;height:18px;cursor:nwse-resize;touch-action:none;background:linear-gradient(135deg,transparent 0 50%,#8a847b 50% 58%,transparent 58% 70%,#8a847b 70% 78%,transparent 78%)}
+    iframe{border:0;display:block;width:inherit;background:#23221f;flex:1}
+    .grip{position:absolute;right:0;bottom:0;width:18px;height:18px;cursor:nwse-resize;touch-action:none;background:linear-gradient(135deg,transparent 0 12.7px,#8a847b 12.7px 14.8px,transparent 14.8px 17.8px,#8a847b 17.8px 19.9px,transparent 19.9px)}
     .win.min iframe,.win.min .grip{display:none}
     .win.busy iframe{pointer-events:none}
   </style>
@@ -77,9 +79,11 @@ export function chessCalcLoader(embedUrl: string): void {
 
   const layout = () => {
     st.w = Math.max(MIN_W, Math.min(st.w, maxW()));
-    const total = st.min ? 34 : Math.min(st.h + 34, window.innerHeight - 16);
     st.x = Math.max(8 - st.w + 80, Math.min(st.x, window.innerWidth - 80));
     st.y = Math.max(0, Math.min(st.y, window.innerHeight - 34));
+    // Fit the space below the title bar so the resize corner stays on screen; the app scrolls inside.
+    const room = window.innerHeight - st.y - 10;
+    const total = st.min ? 34 : Math.min(st.h + 34, Math.max(160, room));
     win.style.left = `${st.x}px`;
     win.style.top = `${st.y}px`;
     win.style.width = `${st.w}px`;
