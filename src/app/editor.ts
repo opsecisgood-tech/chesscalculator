@@ -173,6 +173,7 @@ export class Editor {
     window.addEventListener('pointermove', this.onTrayMove);
     window.addEventListener('pointerup', this.onTrayUp);
     window.addEventListener('pointercancel', this.onTrayCancel);
+    window.addEventListener('blur', this.dropTrayDrag);
     this.syncControls();
     this.sync();
   }
@@ -181,6 +182,7 @@ export class Editor {
     window.removeEventListener('pointermove', this.onTrayMove);
     window.removeEventListener('pointerup', this.onTrayUp);
     window.removeEventListener('pointercancel', this.onTrayCancel);
+    window.removeEventListener('blur', this.dropTrayDrag);
     this.ghost?.remove();
     this.trays.top.innerHTML = '';
     this.trays.bottom.innerHTML = '';
@@ -264,12 +266,28 @@ export class Editor {
       return;
     }
     e.preventDefault();
+    // A drag whose release we never saw: clear it before starting a new one.
+    if (this.trayDrag) {
+      const other = this.trayDrag.id !== e.pointerId;
+      this.dropTrayDrag();
+      if (other) return;
+    }
     this.trayDrag = { code: code as PieceCode, x0: e.clientX, y0: e.clientY, moved: false, id: e.pointerId };
+    try {
+      btn.setPointerCapture(e.pointerId);
+    } catch {
+      /* the window listeners still see the release */
+    }
   };
 
   private onTrayMove = (e: PointerEvent) => {
     const d = this.trayDrag;
     if (!d || e.pointerId !== d.id) return;
+    // The mouse button was let go somewhere we didn't hear about.
+    if (e.pointerType === 'mouse' && (e.buttons & 1) === 0) {
+      this.dropTrayDrag();
+      return;
+    }
     if (!d.moved) {
       if (Math.hypot(e.clientX - d.x0, e.clientY - d.y0) < 5) return;
       d.moved = true;
@@ -302,7 +320,13 @@ export class Editor {
     }
   };
 
-  private onTrayCancel = () => {
+  private onTrayCancel = (e: PointerEvent) => {
+    if (this.trayDrag && e.pointerId !== this.trayDrag.id) return;
+    this.dropTrayDrag();
+  };
+
+  /** Forgets a tray drag without placing anything. */
+  private dropTrayDrag = () => {
     this.trayDrag = null;
     this.ghost?.remove();
     this.ghost = null;

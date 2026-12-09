@@ -64,6 +64,8 @@ interface PieceEl {
 }
 
 interface Drag {
+  /** The pointer (mouse, finger or pen) holding the piece; other pointers are ignored. */
+  pointerId: number;
   from: Square;
   el: HTMLDivElement;
   x0: number;
@@ -138,9 +140,14 @@ export class Board {
     parent.appendChild(this.el);
     this.el.addEventListener('pointerdown', this.onDown);
     this.el.addEventListener('contextmenu', (e) => e.preventDefault());
+    this.el.addEventListener('lostpointercapture', this.onLostCapture);
     window.addEventListener('pointermove', this.onMoveEvt);
     window.addEventListener('pointerup', this.onUp);
     window.addEventListener('pointercancel', this.onCancel);
+    // A release we never see (another window took the focus) must not leave a piece stuck.
+    window.addEventListener('blur', this.onBlur);
+    window.addEventListener('keydown', this.onKey);
+    document.addEventListener('visibilitychange', this.onVisibility);
   }
 
   /* ---------- geometry ---------- */
@@ -242,13 +249,23 @@ export class Board {
 
   setPosition(fen: string, o: { animate?: boolean; lastMove?: [Square, Square] | null; check?: Square | null } = {}) {
     this.fen = fen;
+    // The position changed under a piece being dragged: let go of it.
+    if (this.drag) this.endDrag();
     const next = parseBoard(fen);
     const animate = o.animate !== false && this.animationMs > 0;
     const keep = new Map<Square, PieceEl>();
     const stale: [Square, PieceEl][] = [];
     for (const [sq, p] of this.pieces) {
-      if (next.get(sq) === p.code) keep.set(sq, p);
-      else stale.push([sq, p]);
+      if (next.get(sq) === p.code) {
+        keep.set(sq, p);
+        // Same piece, same square, but it may have been left where a drag dropped it
+        // (a move the app turned down): put it back on its square.
+        if (p.el.classList.contains('dragging') || p.el === this.noAnim) {
+          if (p.el === this.noAnim && !animate) p.el.classList.add('no-anim');
+          p.el.classList.remove('dragging');
+        }
+        this.place(p.el, sq);
+      } else stale.push([sq, p]);
     }
     const dist = (a: Square, b: Square) => {
       const [ax, ay] = this.xy(a);
@@ -535,14 +552,46 @@ export class Board {
         return;
       }
       this.noAnim = dropped;
-      this.opts.onMove(from, to, choice);
+      try {
+        this.opts.onMove(from, to, choice);
+      } finally {
+        this.resync();
+      }
       return;
     }
     this.noAnim = dropped;
     this.selected = null;
-    if (this.freeMode) this.opts.onFreeMove?.(from, to);
-    else this.opts.onMove(from, to);
-    this.refreshHighlights();
+    try {
+      if (this.freeMode) this.opts.onFreeMove?.(from, to);
+      else this.opts.onMove(from, to);
+    } finally {
+      this.resync();
+      this.refreshHighlights();
+    }
+  }
+
+  /** Every piece on its square, none left mid-drag: whatever the app did (or didn't do) with a move. */
+  private resync() {
+    for (const [sq, p] of this.pieces) {
+      if (p.el.classList.contains('dragging')) p.el.classList.remove('dragging');
+      this.place(p.el, sq);
+    }
+    // A piece the position no longer has (captured while held) must not linger.
+    for (const el of this.piecesEl.querySelectorAll<HTMLDivElement>('.cb-piece.dragging')) el.remove();
+  }
+
+  /** Stops a drag: the piece goes back to its square, and the pointer is let go. */
+  private endDrag() {
+    const d = this.drag;
+    if (!d) return;
+    this.drag = null;
+    this.setHover(null);
+    try {
+      if (this.el.hasPointerCapture?.(d.pointerId)) this.el.releasePointerCapture(d.pointerId);
+    } catch {
+      /* the pointer is already gone */
+    }
+    this.resync();
   }
 
   private onDown = (e: PointerEvent) => {
@@ -560,6 +609,13 @@ export class Board {
     }
     if (e.button !== 0) return;
     e.preventDefault();
+    if (this.drag) {
+      const other = this.drag.pointerId !== e.pointerId;
+      // A second finger while one is holding a piece: put the piece back and ignore both.
+      // The same pointer again means its release got lost: start over from this press.
+      this.endDrag();
+      if (other) return;
+    }
     this.clearUserDrawings();
     if (this.selected && this.selected !== sq) {
       const dests = this.opts.dests(this.selected) ?? [];
@@ -577,7 +633,13 @@ export class Board {
         this.selected = sq;
         this.refreshHighlights();
       }
-      this.drag = { from: sq, el: piece.el, x0: e.clientX, y0: e.clientY, started: false, wasSelected };
+      this.drag = { pointerId: e.pointerId, from: sq, el: piece.el, x0: e.clientX, y0: e.clientY, started: false, wasSelected };
+      // Keep getting this pointer's moves and release even outside the board (or this frame).
+      try {
+        this.el.setPointerCapture(e.pointerId);
+      } catch {
+        /* not supported: the window listeners still see most releases */
+      }
       return;
     }
     if (!this.freeMode) {
@@ -589,7 +651,12 @@ export class Board {
 
   private onMoveEvt = (e: PointerEvent) => {
     const d = this.drag;
-    if (!d) return;
+    if (!d || e.pointerId !== d.pointerId) return;
+    // The mouse button is up but we never got the release (it happened elsewhere): let go.
+    if (e.pointerType === 'mouse' && (e.buttons & 1) === 0) {
+      this.endDrag();
+      return;
+    }
     if (!d.started) {
       if (Math.hypot(e.clientX - d.x0, e.clientY - d.y0) < 4) return;
       d.started = true;
@@ -631,9 +698,14 @@ export class Board {
       return;
     }
     const d = this.drag;
-    if (!d) return;
+    if (!d || e.pointerId !== d.pointerId) return;
     this.drag = null;
     this.setHover(null);
+    try {
+      if (this.el.hasPointerCapture?.(d.pointerId)) this.el.releasePointerCapture(d.pointerId);
+    } catch {
+      /* already released */
+    }
     const target = this.squareFromPoint(e.clientX, e.clientY);
     if (!d.started) {
       // In the editor a click on a piece is a tap (place, erase or pick up).
@@ -652,7 +724,11 @@ export class Board {
       if (target !== d.from) {
         this.noAnim = d.el;
         this.selected = null;
-        this.opts.onFreeMove?.(d.from, target);
+        try {
+          this.opts.onFreeMove?.(d.from, target);
+        } finally {
+          this.resync();
+        }
         return;
       }
     } else if (target && target !== d.from && (this.opts.dests(d.from) ?? []).includes(target)) {
@@ -664,14 +740,28 @@ export class Board {
     this.place(d.el, d.from);
   };
 
-  private onCancel = () => {
-    const d = this.drag;
-    this.drag = null;
+  private onCancel = (e: PointerEvent) => {
+    if (this.drag && e.pointerId !== this.drag.pointerId) return;
     this.rightStart = null;
-    if (d) {
-      d.el.classList.remove('dragging');
-      this.place(d.el, d.from);
-    }
+    this.endDrag();
+  };
+
+  /** Capture ended while still holding a piece (the browser took the pointer away). */
+  private onLostCapture = (e: PointerEvent) => {
+    if (this.drag?.pointerId === e.pointerId) this.endDrag();
+  };
+
+  private onBlur = () => {
+    this.rightStart = null;
+    this.endDrag();
+  };
+
+  private onVisibility = () => {
+    if (document.hidden) this.onBlur();
+  };
+
+  private onKey = (e: KeyboardEvent) => {
+    if (e.key === 'Escape' && this.drag) this.endDrag();
   };
 
   currentFen(): string {
@@ -682,6 +772,9 @@ export class Board {
     window.removeEventListener('pointermove', this.onMoveEvt);
     window.removeEventListener('pointerup', this.onUp);
     window.removeEventListener('pointercancel', this.onCancel);
+    window.removeEventListener('blur', this.onBlur);
+    window.removeEventListener('keydown', this.onKey);
+    document.removeEventListener('visibilitychange', this.onVisibility);
     this.el.remove();
   }
 }
