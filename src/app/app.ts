@@ -4,6 +4,8 @@ import { Engine, type EngineLine } from '../engine/engine';
 import { Analyzer, legalCount, type PositionResult } from './analyzer';
 import { Editor } from './editor';
 import { LessonPlayer } from './lessons-ui';
+import { ChatPanel } from './chat-ui';
+import type { ChatArrow, ChatContext } from '../core/chat';
 import { loadSettings, saveSettings, type BoardLayout, type Settings, type Side } from './settings';
 import { Game, type Ply } from '../core/game';
 import { SIDE, fenKey, formatLine, other, parseUci, pvToSan, START_FEN, turnOf, withTurn } from '../core/chessutil';
@@ -27,7 +29,8 @@ import { describeReply, explainMove, type Explanation, type ReasonKind } from '.
 import { accuracyFromLosses, gradeMove, type Grade, type GradeResult } from '../core/classify';
 import { isBookPosition, openingName } from '../core/openings';
 import { gameOutcome, resultMarks, type Outcome } from '../core/result';
-import { Board, type Arrow, type Mark } from '../ui/board';
+import { Board, DANGER_COLORS, PEN_COLORS, type Arrow, type Mark, type Tint } from '../ui/board';
+import { aimsToDraw, attackOn, dangerRank, kingDanger, type KingDanger } from '../core/danger';
 import { EvalBar } from '../ui/evalbar';
 import { GRADE_COLOR, gradeIcon, resultIcon, setBadgeStyle } from '../ui/icons';
 import { applyPieces, pieceUrl, type PieceCode } from '../ui/pieces';
@@ -51,6 +54,8 @@ const COLORS = {
   them: '#e4657f',
 };
 
+const DANGER = DANGER_COLORS;
+
 const ICON = {
   flip: '<path d="M7.5 3 3 7.5h3.3V17h2.4V7.5H12zM16.5 21l4.5-4.5h-3.3V7h-2.4v9.5H12z"/>',
   start: '<path d="M6 5h2v14H6zM19 5v14l-9-7z"/>',
@@ -61,8 +66,20 @@ const ICON = {
   gear: '<path d="M10.3 2h3.4l.5 2.6 1.6.9 2.5-.9 1.7 2.9-2 1.8v1.9l2 1.7-1.7 3-2.5-.9-1.6.9-.5 2.6h-3.4l-.5-2.6-1.6-.9-2.5.9-1.7-3 2-1.7V9.3l-2-1.8 1.7-2.9 2.5.9 1.6-.9zM12 8.6a3.4 3.4 0 1 0 0 6.8 3.4 3.4 0 0 0 0-6.8z" transform="translate(0 1)"/>',
   plus: '<path d="M10.6 4h2.8v6.6H20v2.8h-6.6V20h-2.8v-6.6H4v-2.8h6.6z"/>',
   edit: '<path d="M15.2 3.6l5.2 5.2L9.6 19.6 3 21l1.4-6.6zM6.6 15.6l-.6 2.4 2.4-.6z"/>',
+  pen: '<path d="M4.4 17.9 14.6 7.7H9.3V5.3H18.7v9.4h-2.4V9.4L6.1 19.6z"/><circle cx="5" cy="19" r="2.2"/>',
   bulb: '<path d="M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2zM9 19h6v1.5a1.5 1.5 0 0 1-1.5 1.5h-3A1.5 1.5 0 0 1 9 20.5z"/>',
 };
+
+/** Drops arrows that repeat an earlier one (same squares), keeping the first. */
+function uniqueArrows(list: Arrow[]): Arrow[] {
+  const seen = new Set<string>();
+  return list.filter((a) => {
+    const k = a.from + a.to;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+}
 
 function svgIcon(path: string, size = 20): string {
   return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" aria-hidden="true" fill="currentColor">${path}</svg>`;
@@ -198,6 +215,11 @@ export class App {
   private progress: Progress = emptyProgress();
   /** The finished coach game already counted in the progress. */
   private countedGame = '';
+  /** The position the user's own arrows were drawn on. */
+  private drawnOn = '';
+  /** Smart chat and its arrows (coach page only). */
+  private chat: ChatPanel | null = null;
+  private chatArrows: { fen: string; arrows: Arrow[] } | null = null;
 
   constructor(
     root: HTMLElement,
@@ -256,6 +278,7 @@ export class App {
           <div class="tray tray-bottom" role="toolbar" aria-label="Pieces to add"></div>
           <div class="controls only-play" role="toolbar" aria-label="Board controls">
             <button type="button" data-act="flip" title="Flip the board (F)" aria-label="Flip the board">${svgIcon(ICON.flip)}</button>
+            <button type="button" class="draw-btn" data-act="draw" aria-pressed="false" title="Draw arrows on the board (D)" aria-label="Draw arrows">${svgIcon(ICON.pen)}<span class="draw-count" hidden></span></button>
             <span class="controls-gap"></span>
             <button type="button" data-act="start" title="Go to the start (Home)" aria-label="Go to the start">${svgIcon(ICON.start)}</button>
             <button type="button" data-act="back" title="Back one move (←)" aria-label="Back one move">${svgIcon(ICON.back)}</button>
@@ -263,6 +286,24 @@ export class App {
             <button type="button" data-act="end" title="Go to the latest move (End)" aria-label="Go to the latest move">${svgIcon(ICON.end)}</button>
             <span class="controls-gap"></span>
             <button type="button" data-act="takeback" title="Undo the last move" aria-label="Undo the last move">${svgIcon(ICON.undo)}</button>
+          </div>
+          <div class="draw-bar only-play" role="toolbar" aria-label="Drawing" hidden>
+            <span class="draw-tip">Drag on the board to draw an arrow. Tap a square to circle it.</span>
+            <span class="pens" role="radiogroup" aria-label="Arrow color">${PEN_COLORS.map(
+              (p, i) =>
+                `<button type="button" role="radio" class="pen" data-act="pen" data-color="${p.color}" aria-checked="${i === 0}" aria-label="${p.label}" title="${p.label}" style="--pen:${p.color}"></button>`,
+            ).join('')}</span>
+            <button type="button" class="ghost" data-act="clear-drawings" disabled>Clear</button>
+            <button type="button" class="primary" data-act="draw">Done</button>
+          </div>
+          <div class="king-watch only-play" role="status" aria-live="polite" hidden>
+            <span class="kw-icon" aria-hidden="true"></span>
+            <div class="kw-body">
+              <p class="kw-head"><strong class="kw-title"></strong><button type="button" class="head-link" data-act="danger-off" title="Turn off king danger arrows (Settings can turn them back on)">Hide</button></p>
+              <p class="kw-text"></p>
+              <p class="kw-chance" hidden></p>
+              <p class="kw-key" aria-hidden="true"><span class="k-mate">Checkmate move</span><span class="k-aim">Aiming at your king</span><span class="k-chance" hidden>Your attack</span></p>
+            </div>
           </div>
         </section>
         <aside class="panel">
@@ -277,6 +318,7 @@ export class App {
             <div class="coach-say"></div>
             <div class="coach-actions"></div>
           </section>
+          ${this.page === 'coach' ? '<section class="card chat only-coach"></section>' : ''}
           <section class="card game only-play">
             <div class="side-row">
               <span class="side-label" id="side-label">I'm playing</span>
@@ -362,6 +404,7 @@ export class App {
       onFreeMove: (from, to) => this.editor?.freeMove(from, to),
     });
     this.board.animationMs = s.animation ? 200 : 0;
+    this.board.onDrawingsChange = (n) => this.syncDrawing(n);
     if (this.page === 'coach') {
       this.lessons = new LessonPlayer(this.q('.lessons'), {
         board: this.board,
@@ -374,6 +417,11 @@ export class App {
         saveProgress: (p) => this.saveProgress(p),
         changed: () => this.renderTurn(),
       });
+      this.chat = new ChatPanel(this.q('.chat'), {
+        context: () => this.chatContext(),
+        showArrows: (a) => this.showChatArrows(a),
+      });
+      this.chat.setView(this.view);
     }
     this.updateLevelLabel();
     this.updateCoachLevel();
@@ -389,7 +437,7 @@ export class App {
       `<a class="page-tab" data-tab="${id}" href="${href}" title="${title}">${label}</a>`;
     return `<nav class="seg page-tabs" aria-label="Pages">
       ${tab('calc', './', 'Calculator', "Get the best move for a game you're playing somewhere else")}
-      ${tab('learn', './coach.html#learn', 'Courses', 'Lessons from how the pieces move to winning tricks')}
+      ${tab('learn', './coach.html#learn', 'Courses', 'Lessons from how the pieces move to checkmate attacks and defence')}
       ${tab('play', './coach.html#play', 'Play<span class="tab-extra"> coach</span>', 'Play against the coach and learn as you go')}
     </nav>`;
   }
@@ -472,6 +520,10 @@ export class App {
           <h3>Coach</h3>
           ${check('coachPause', 'Stop the game when I make a big mistake, so I can take it back')}
           ${check('coachWarn', 'Point out threats and chances, like a piece I can take')}
+          <h3>King safety</h3>
+          <label class="field row"><span>Danger arrows</span>
+            <select name="danger">${opt('mine', 'Toward my king', s.danger)}${opt('both', 'Toward both kings', s.danger)}${opt('off', 'Off', s.danger)}</select></label>
+          <p class="fine">Red shows a move that would checkmate you. Orange shows enemy pieces aiming at your king and the squares around it.</p>
           <h3>Suggestions</h3>
           <label class="field row"><span>Thinking time</span>
             <select name="think">${THINK_TIMES.map((t) => opt(t.id, THINK_LABEL[t.id], s.think)).join('')}</select></label>
@@ -518,6 +570,22 @@ export class App {
           break;
         case 'side':
           this.setSide(btn.dataset.side as Side);
+          break;
+        case 'draw':
+          this.setDrawMode(!this.board.isDrawMode());
+          break;
+        case 'pen':
+          this.board.setPenColor(btn.dataset.color!);
+          this.syncDrawing(this.board.drawingCount());
+          break;
+        case 'clear-drawings':
+          this.board.clearUserDrawings();
+          break;
+        case 'danger-off':
+          this.settings.danger = 'off';
+          saveSettings(this.settings);
+          this.q<HTMLSelectElement>('.dlg-settings [name="danger"]').value = 'off';
+          this.drawArrows();
           break;
         case 'first':
           this.setFirst(btn.dataset.first as 'me' | 'them', btn);
@@ -698,6 +766,10 @@ export class App {
           s.arrows = t.value as Settings['arrows'];
           this.drawArrows();
           break;
+        case 'danger':
+          s.danger = t.value as Settings['danger'];
+          this.drawArrows();
+          break;
         case 'theme':
           s.theme = t.value as Settings['theme'];
           this.root.dataset.theme = document.documentElement.dataset.theme = s.theme;
@@ -775,6 +847,13 @@ export class App {
           break;
         case 'f':
           this.q<HTMLButtonElement>('[data-act="flip"]').click();
+          break;
+        case 'd':
+          this.setDrawMode(!this.board.isDrawMode());
+          break;
+        case 'Escape':
+          if (!this.board.isDrawMode()) return;
+          this.setDrawMode(false);
           break;
         case ' ':
           if (t.closest('button, summary')) return;
@@ -990,12 +1069,34 @@ export class App {
 
   /* ================= editor ================= */
 
+  /** Draw mode: presses on the board draw arrows and circles instead of moving pieces. */
+  private setDrawMode(on: boolean) {
+    if (on && (this.editor || this.inLearn())) return;
+    this.board.setDrawMode(on);
+    this.root.classList.toggle('draw-on', on);
+    this.q('.draw-bar').hidden = !on;
+    this.syncDrawing(this.board.drawingCount());
+  }
+
+  private syncDrawing(count: number) {
+    const on = this.board.isDrawMode();
+    const pen = this.board.getPenColor();
+    this.q<HTMLButtonElement>('.controls [data-act="draw"]').setAttribute('aria-pressed', String(on));
+    this.root.querySelectorAll<HTMLButtonElement>('.pen').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.color === pen)));
+    this.q<HTMLButtonElement>('[data-act="clear-drawings"]').disabled = count === 0;
+    const badge = this.q<HTMLElement>('.draw-count');
+    badge.hidden = count === 0 || on;
+    badge.textContent = String(count);
+  }
+
   private openEditor() {
     if (this.editor) return;
+    this.setDrawMode(false);
     this.analyzer.stop();
     this.root.classList.add('editing');
     this.board.freeMode = true;
     this.board.setEngineArrows([]);
+    this.board.setTints([]);
     this.board.clearUserDrawings();
     for (const slot of ['grade', 'result-w', 'result-b']) this.board.setBadge(null, '', slot);
     this.board.setPosition(this.game.fen, { animate: false, lastMove: null, check: null });
@@ -1086,6 +1187,11 @@ export class App {
   private refresh(o: { animate?: boolean; analyze?: boolean } = {}) {
     if (this.inLearn()) return;
     const fen = this.game.fen;
+    // Your own arrows belong to the position you drew them on.
+    if (fen !== this.drawnOn) {
+      this.drawnOn = fen;
+      this.board.clearUserDrawings();
+    }
     if (this.retry && this.retry.fen !== fen) this.retry = null;
     const chess = new Chess(fen);
     const last = this.game.lastPly;
@@ -1144,7 +1250,7 @@ export class App {
     if (this.inLearn()) {
       const b = this.lessons!.banner();
       who = b.tone;
-      color = b.tone === 'edit' || b.tone === 'lost' ? 'n' : 'w';
+      color = b.tone === 'edit' || b.tone === 'lost' ? 'n' : this.lessons!.side();
       title = b.title;
       sub = b.sub;
       if (b.action) actions = `<button type="button" class="primary" data-act="lx" data-lx-act="${b.action.lx}">${b.action.label}</button>`;
@@ -1473,10 +1579,14 @@ export class App {
   }
 
   private drawArrows() {
+    this.renderDanger();
     if (this.editor || this.inLearn()) return;
+    const danger = this.dangerDrawings();
+    this.board.setTints(danger.tints);
     if (this.isCoach()) {
       const { arrows, marks } = this.coachDrawings();
-      this.board.setEngineArrows(arrows);
+      const chat = this.chatArrows?.fen === this.game.fen ? this.chatArrows.arrows : [];
+      this.board.setEngineArrows(uniqueArrows([...chat, ...arrows, ...danger.arrows]));
       this.board.setEngineMarks(marks);
       return;
     }
@@ -1513,7 +1623,138 @@ export class App {
         }
       }
     }
-    this.board.setEngineArrows(arrows);
+    this.board.setEngineArrows(uniqueArrows([...arrows, ...danger.arrows]));
+  }
+
+  /* ================= chat ================= */
+
+  /** What the chat knows about the board: the game against the coach, or the lesson. */
+  private chatContext(): ChatContext | null {
+    if (this.editor) return null;
+    const base = { moves: [] as string[], best: null, mateIn: null, evalText: null, opening: null, last: null, reply: null, over: null };
+    if (this.inLearn()) {
+      const info = this.lessons!.chatInfo();
+      return { ...base, view: 'learn', fen: info?.fen ?? this.game.fen, side: info?.side ?? 'w', lesson: info?.lesson ?? null };
+    }
+    const fen = this.game.fen;
+    const side = this.settings.side;
+    const played = this.game.plies.slice(0, this.game.cursor);
+    const r = this.current && fenKey(this.current.fen) === fenKey(fen) ? this.current : null;
+    const top = r && (r.done || r.depth >= 10) ? r.lines[0] : undefined;
+    const score = top ? lineScore(top) : null;
+    const outcome = this.outcome();
+    const mine = [...played].reverse().find((p) => p.color === side);
+    const note = mine ? this.coachNotes.get(this.gradeKey(mine.fenBefore, mine.uci)) : undefined;
+    const lastPly = this.game.lastPly;
+    const narr = lastPly && lastPly.color !== side ? this.narration() : null;
+    let over: string | null = null;
+    if (outcome) {
+      const end = gameOverNote(fen, outcome, side);
+      over = `${end.title}. ${end.text}`;
+    }
+    return {
+      ...base,
+      view: 'play',
+      fen,
+      side,
+      moves: played.map((p) => p.san),
+      best: this.bestHere(),
+      mateIn: score?.mate !== undefined && score.mate > 0 && turnOf(fen) === side ? score.mate : null,
+      evalText: score && !outcome ? casualVerdict(toWhite(score, turnOf(fen)), side) || null : null,
+      opening: openingName(this.game.fens()),
+      last: mine && note ? { san: mine.san, title: note.title, text: note.text, better: note.better?.san } : null,
+      reply: lastPly && narr ? { san: lastPly.san, text: narr.text } : null,
+      lesson: null,
+      over,
+    };
+  }
+
+  /** Arrows from a chat answer, kept until the position changes. */
+  private showChatArrows(list: ChatArrow[]) {
+    if (this.inLearn() || this.editor) return;
+    const color: Record<ChatArrow['kind'], string> = { best: COLORS.pick, danger: DANGER.mate, chance: DANGER.chance };
+    this.chatArrows = list.length
+      ? { fen: this.game.fen, arrows: list.map((a) => ({ from: a.from, to: a.to, color: color[a.kind], width: 15, opacity: 0.92 })) }
+      : null;
+    this.drawArrows();
+  }
+
+  /* ================= king danger ================= */
+
+  private dangerCache: { key: string; mine: KingDanger | null; theirs: ReturnType<typeof attackOn> } | null = null;
+
+  /** The king-danger picture for the position on the board, or null when it's off or doesn't apply. */
+  private dangerNow() {
+    if (this.settings.danger === 'off' || this.editor || this.inLearn() || this.outcome()) return null;
+    const fen = this.game.fen;
+    const side = this.settings.side;
+    const key = `${fen}|${side}|${this.settings.danger}|${this.page}`;
+    if (this.dangerCache?.key !== key) {
+      const mine = kingDanger(fen, side, this.isCoach() ? 'coach' : 'neutral');
+      const theirs = this.settings.danger === 'both' ? attackOn(fen, side) : null;
+      this.dangerCache = { key, mine, theirs };
+    }
+    return this.dangerCache;
+  }
+
+  /** Arrows toward the kings and tints on the squares around them. Listed strongest first. */
+  private dangerDrawings(): { arrows: Arrow[]; tints: Tint[] } {
+    const arrows: Arrow[] = [];
+    const tints: Tint[] = [];
+    const d = this.dangerNow();
+    if (!d) return { arrows, tints };
+    const mine = d.mine;
+    if (mine && dangerRank(mine.level) >= 1) {
+      for (const m of mine.mates) arrows.push({ from: m.from, to: m.to, color: DANGER.mate, width: 15, opacity: 0.95 });
+      for (const a of aimsToDraw(mine)) arrows.push({ from: a.from, to: a.to, color: DANGER.aim, width: 8, opacity: 0.62 });
+      for (const sq of mine.covered) tints.push({ square: sq, color: DANGER.mate, opacity: 0.2 });
+      for (const m of mine.mates) tints.push({ square: m.to, color: DANGER.mate, opacity: 0.42 });
+    }
+    const t = d.theirs;
+    if (t) {
+      // Your mate in one shows as a gold square, not an arrow: you still get to find the move.
+      if (t.mateNow) for (const m of t.mates) tints.push({ square: m.to, color: DANGER.gold, opacity: 0.55 });
+      for (const a of aimsToDraw(t, 6, 2)) arrows.push({ from: a.from, to: a.to, color: DANGER.chance, width: 8, opacity: 0.55 });
+    }
+    return { arrows, tints };
+  }
+
+  /** The strip under the board that says how safe your king is. */
+  private renderDanger() {
+    const el = this.q<HTMLElement>('.king-watch');
+    if (!el) return;
+    const d = this.dangerNow();
+    const mine = d?.mine ?? null;
+    const showMine = !!mine && dangerRank(mine.level) >= 1;
+    const t = d?.theirs ?? null;
+    let chance = '';
+    if (t?.mateNow) chance = 'You can checkmate right now! Look at the gold square.';
+    else if (t && t.aims.length && this.myTurn()) {
+      const n = new Set(t.aims.map((a) => a.from)).size;
+      chance = `${n === 1 ? 'One of your pieces is' : `${n} of your pieces are`} aiming at the enemy king (green arrows).`;
+    }
+    if (!showMine && !chance) {
+      el.hidden = true;
+      return;
+    }
+    el.hidden = false;
+    el.dataset.level = showMine ? mine!.level : 'chance';
+    const king = `${this.settings.side}k` as PieceCode;
+    this.q<HTMLElement>('.kw-icon').style.backgroundImage = pieceUrl(king);
+    this.q('.kw-title').textContent = showMine ? mine!.headline : 'Your attack';
+    const text = this.q<HTMLElement>('.kw-text');
+    text.textContent = showMine ? mine!.text : '';
+    text.hidden = !showMine;
+    const ch = this.q<HTMLElement>('.kw-chance');
+    ch.textContent = chance;
+    ch.hidden = !chance || !showMine;
+    if (!showMine) {
+      text.textContent = chance;
+      text.hidden = false;
+    }
+    this.q<HTMLElement>('.k-mate').hidden = !showMine || !mine!.mates.length;
+    this.q<HTMLElement>('.k-aim').hidden = !showMine || !aimsToDraw(mine!).length;
+    this.q<HTMLElement>('.k-chance').hidden = !t?.aims.length;
   }
 
   /* ================= coach ================= */
@@ -1546,11 +1787,15 @@ export class App {
     if (location.hash !== want) history.replaceState(null, '', want);
     this.view = view;
     this.syncMode();
+    this.chat?.setView(view);
     if (view === 'learn') {
+      this.setDrawMode(false);
       this.editor?.cancel();
       this.cancelBot();
       this.analyzer.suspend();
       this.board.clearUserDrawings();
+      this.board.setTints([]);
+      this.renderDanger();
       for (const slot of ['grade', 'result-w', 'result-b']) this.board.setBadge(null, '', slot);
       this.board.setOrientation('w');
       this.lessons!.show();

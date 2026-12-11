@@ -16,8 +16,8 @@ export interface Progress {
 }
 
 export const SKILL_LESSONS: Record<Skill, string[]> = {
-  mate: ['c4-mate1', 'c4-patterns', 'c4-check'],
-  'mate-danger': ['c4-patterns', 'c4-mate1'],
+  mate: ['c4-mate1', 'c4-patterns', 'c7-net', 'c7-backrank', 'c7-queen', 'c4-check'],
+  'mate-danger': ['c8-spot', 'c8-scholar', 'c8-backrank', 'c8-only', 'c4-patterns'],
   safety: ['c3-attacked', 'c3-move', 'c3-protect'],
   defend: ['c3-move', 'c3-protect', 'c3-block'],
   captures: ['c2-free', 'c2-values'],

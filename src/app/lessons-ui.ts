@@ -3,7 +3,8 @@
  * player that runs each exercise on the board.
  */
 import { Chess, type PieceSymbol, type Square } from 'chess.js';
-import { parseUci } from '../core/chessutil';
+import { other, parseUci, turnOf } from '../core/chessutil';
+import { aimsToDraw, kingDanger } from '../core/danger';
 import { simpleWhy } from '../core/coach';
 import {
   COURSES,
@@ -25,7 +26,7 @@ import {
   type Placement,
 } from '../core/lessons';
 import { courseProgress, recommend, recordLesson, totalStars, type Progress } from '../core/tutor';
-import type { Arrow, Board, Mark } from '../ui/board';
+import { DANGER_COLORS, type Arrow, type Board, type Mark, type Tint } from '../ui/board';
 import { pieceUrl } from '../ui/pieces';
 import { esc } from '../ui/notation';
 
@@ -142,6 +143,7 @@ export class LessonPlayer {
     this.host.board.setTargets([]);
     this.host.board.setEngineArrows([]);
     this.host.board.setEngineMarks([]);
+    this.host.board.setTints([]);
     this.host.board.setBadge(null, '', 'lesson');
   }
 
@@ -161,6 +163,7 @@ export class LessonPlayer {
     b.setTargets([]);
     b.setEngineArrows([]);
     b.setEngineMarks([]);
+    b.setTints([]);
     b.setBadge(null, '', 'lesson');
     b.setPosition('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1', { animate: false, lastMove: null, check: null });
     this.render();
@@ -184,6 +187,22 @@ export class LessonPlayer {
 
   /* ================= the banner above the board ================= */
 
+  /** The side you play in this exercise: whoever moves first in it (White in all but a few). */
+  side(): 'w' | 'b' {
+    const ex = this.cur?.ex;
+    return ex && ex.kind !== 'stars' && ex.kind !== 'quiz' ? turnOf(ex.fen) : 'w';
+  }
+
+  /** For the coach's chat: the board and the exercise on it (no answers). */
+  chatInfo(): { fen: string; side: 'w' | 'b'; lesson: { title: string; task: string; prompt: string; hint?: string } | null } | null {
+    const c = this.cur;
+    if (!this.open) return null;
+    if (!c || !this.run || this.run.finished) return { fen: c?.fen ?? '8/8/8/8/8/8/8/8 w - - 0 1', side: 'w', lesson: null };
+    const ex = c.ex;
+    const prompt = ex.kind === 'quiz' ? `${ex.prompt} Choices: ${ex.options.join('; ')}.` : ex.prompt;
+    return { fen: c.fen, side: this.side(), lesson: { title: this.run.lesson.title, task: taskLabel(ex), prompt, hint: ex.hint } };
+  }
+
   banner(): { title: string; sub: string; tone: 'you' | 'won' | 'edit' | 'lost'; action?: { label: string; lx: string } } {
     if (!this.run) return { title: 'Courses', sub: 'Pick a lesson to start. Your progress is saved on this device.', tone: 'edit' };
     if (this.run.finished) {
@@ -200,7 +219,7 @@ export class LessonPlayer {
           ? 'Pick an answer in the lesson card.'
           : c.busy
             ? 'Wait a moment…'
-            : 'You play White. Drag a piece, or tap it to see where it can go.';
+            : `You play ${this.side() === 'b' ? 'Black' : 'White'}. Drag a piece, or tap it to see where it can go.`;
     return { title: taskLabel(c.ex), sub, tone: 'you' };
   }
 
@@ -219,7 +238,8 @@ export class LessonPlayer {
       default: {
         if (c.ex.kind === 'line' && c.line % 2 === 1) return null;
         const chess = new Chess(c.fen);
-        if (chess.turn() !== 'w') return null;
+        // You play whoever moves first in the exercise (Black in a few of them).
+        if (chess.turn() !== turnOf(c.ex.fen)) return null;
         const list = chess.moves({ square: from, verbose: true }).map((m) => m.to);
         return list.length ? [...new Set(list)] : null;
       }
@@ -261,6 +281,7 @@ export class LessonPlayer {
     this.stopTimers();
     const ex = run.lesson.exercises[run.index];
     const prevFen = this.cur?.fen;
+    this.host.board.clearUserDrawings();
     const placement = ex.kind === 'stars' ? placementFromFen(ex.fen) : null;
     const fen = ex.kind === 'stars' ? placementToFen(placement!) : ex.kind === 'quiz' ? (ex.fen ?? prevFen ?? '8/8/8/8/8/8/8/8 w - - 0 1') : ex.fen;
     this.cur = {
@@ -323,6 +344,7 @@ export class LessonPlayer {
     b.setTargets([]);
     b.setEngineArrows([]);
     b.setEngineMarks([]);
+    b.setTints([]);
     this.render();
     this.host.changed();
   }
@@ -642,6 +664,8 @@ export class LessonPlayer {
         /* not a full position */
       }
     }
+    // You play the side that moves first in the exercise, from the bottom of the board.
+    b.setOrientation(this.side());
     b.setPosition(c.fen, { animate, lastMove: c.lastMove, check });
     b.setTargets(c.solved ? [] : c.starsLeft);
     const arrows: Arrow[] = [];
@@ -651,9 +675,54 @@ export class LessonPlayer {
       if (c.ex.kind === 'move' && c.hint === 2) marks.push({ square: m.from, color: c.arrow.color });
       else arrows.push({ from: m.from, to: m.to, color: c.arrow.color, width: 16, opacity: 0.95 });
     }
-    b.setEngineArrows(arrows);
+    const pic = this.matePicture(c);
+    b.setEngineArrows([...arrows, ...pic.arrows]);
     b.setEngineMarks(marks);
+    b.setTints(pic.tints);
     if (!c.busy) b.setBadge(null, '', 'lesson');
+  }
+
+  /**
+   * The checkmate arrows a lesson asks for. "threat": what would checkmate you
+   * (red) and my pieces aiming at your king (orange). "net": why a king is
+   * checkmated: the check in red, and which piece covers each square around it.
+   */
+  private matePicture(c: Ex): { arrows: Arrow[]; tints: Tint[] } {
+    const arrows: Arrow[] = [];
+    const tints: Tint[] = [];
+    const ex = c.ex;
+    if (!ex.show || ex.kind === 'stars') return { arrows, tints };
+    let chess: Chess;
+    try {
+      chess = new Chess(c.fen);
+    } catch {
+      return { arrows, tints };
+    }
+    if (ex.show === 'threat') {
+      // A quiz shows it with the answer; elsewhere it helps until you solve it.
+      if (ex.kind === 'quiz' ? !c.solved : c.solved || c.failed) return { arrows, tints };
+      const d = kingDanger(c.fen, chess.turn(), 'coach');
+      if (!d) return { arrows, tints };
+      for (const m of d.mates) arrows.push({ from: m.from, to: m.to, color: DANGER_COLORS.mate, width: 15, opacity: 0.95 });
+      for (const a of aimsToDraw(d)) arrows.push({ from: a.from, to: a.to, color: DANGER_COLORS.aim, width: 8, opacity: 0.62 });
+      for (const sq of d.covered) tints.push({ square: sq, color: DANGER_COLORS.mate, opacity: 0.2 });
+      for (const m of d.mates) tints.push({ square: m.to, color: DANGER_COLORS.mate, opacity: 0.42 });
+      return { arrows, tints };
+    }
+    // The net: once it's checkmate (or straight away in a quiz).
+    if (ex.kind !== 'quiz' && !c.solved) return { arrows, tints };
+    const victim = chess.inCheck() ? chess.turn() : other(chess.turn());
+    const d = kingDanger(c.fen, victim, 'coach');
+    if (!d) return { arrows, tints };
+    for (const a of aimsToDraw(d, 12, 4)) {
+      const check = a.to === d.king;
+      arrows.push({ from: a.from, to: a.to, color: check ? DANGER_COLORS.mate : DANGER_COLORS.chance, width: check ? 14 : 8, opacity: check ? 0.9 : 0.7 });
+    }
+    tints.push({ square: d.king, color: DANGER_COLORS.mate, opacity: 0.4 });
+    for (const sq of d.covered) tints.push({ square: sq, color: DANGER_COLORS.chance, opacity: 0.3 });
+    for (const sq of d.blocked) tints.push({ square: sq, color: DANGER_COLORS.gold, opacity: 0.28 });
+    for (const sq of d.escapes) tints.push({ square: sq, color: '#ffffff', opacity: 0.25 });
+    return { arrows, tints };
   }
 
   private render() {
@@ -707,7 +776,7 @@ export class LessonPlayer {
       <div class="lx-head"><h2>Courses</h2><span class="lx-total">${STAR_ICON}<b>${total.stars}</b> of ${total.max}</span></div>
       ${pickHtml}
       <ol class="lx-courses">${courses}</ol>
-      <p class="fine">Six courses, from how the pieces move to winning tricks. Stars show how cleanly you solved each lesson.</p>`;
+      <p class="fine">${COURSES.length} courses, from how the pieces move to checkmate attacks and defence. Stars show how cleanly you solved each lesson.</p>`;
   }
 
   private lessonHtml(run: Run, c: Ex): string {

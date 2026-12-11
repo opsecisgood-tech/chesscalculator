@@ -1,5 +1,5 @@
 /**
- * Courses 1–6: short lessons with exercises on the board.
+ * Courses 1–8: short lessons with exercises on the board.
  *
  * Exercise kinds:
  *  - stars: move your pieces to collect stars (no check rules; a star on an
@@ -12,8 +12,9 @@
  *  - quiz:  a question with a few answers.
  */
 import { Chess, type Color, type Move, type PieceSymbol, type Square } from 'chess.js';
-import { NAME, VALUE, other, parseUci, seeCapture, winningCaptures } from './chessutil';
+import { NAME, VALUE, nullMove, other, parseUci, seeCapture, winningCaptures } from './chessutil';
 import { threatsBy } from './coach';
+import { mateMovesOf } from './danger';
 import type { PieceCode } from '../ui/pieces';
 
 /* ================= content types ================= */
@@ -29,7 +30,9 @@ export type Goal =
   | { type: 'castle' }
   | { type: 'develop' }
   | { type: 'center' }
-  | { type: 'exact'; moves: string[]; why?: string };
+  | { type: 'exact'; moves: string[]; why?: string }
+  /** Any move after which I can't checkmate you next move. */
+  | { type: 'stop-mate' };
 
 interface Base {
   /** What to do, said by the coach. */
@@ -37,6 +40,14 @@ interface Base {
   /** Said when it's solved. */
   done?: string;
   hint?: string;
+  /**
+   * Arrows that teach checkmate on the board:
+   *  - threat: the moves that would checkmate you (red) and my pieces aiming at
+   *    your king (orange). Shown while you solve it, or after you answer a quiz.
+   *  - net: why a king is (or will be) checkmated: which piece covers which
+   *    square around it. Shown once it's solved, or straight away in a quiz.
+   */
+  show?: 'threat' | 'net';
 }
 
 export type Exercise =
@@ -547,6 +558,284 @@ export const COURSES: Course[] = [
       },
     ],
   },
+  {
+    id: 'c7',
+    n: 7,
+    title: 'Checkmate patterns',
+    blurb: 'What gets you a checkmate: the patterns that trap a king, and why each one works.',
+    lessons: [
+      {
+        id: 'c7-net',
+        title: 'Why it is checkmate',
+        intro:
+          'Checkmate has two parts. The king is in check, and every square next to it is either covered by an enemy piece or blocked by its own. Arrows will show which of your pieces covers which square.',
+        exercises: [
+          {
+            kind: 'move',
+            fen: '6k1/5ppp/8/8/8/8/5PPP/4R1K1 w - - 0 1',
+            goal: { type: 'mate' },
+            solution: 'e1e8',
+            show: 'net',
+            prompt: 'Checkmate me with your rook. Then look at the arrows: they show why my king is stuck.',
+            hint: 'Your rook can reach my back row.',
+            done: 'Your rook checks along my back row and also covers f8 and h8. My own pawns block f7, g7 and h7. No escape!',
+          },
+          {
+            kind: 'quiz',
+            fen: 'k7/1Q6/1K6/8/8/8/8/8 b - - 0 1',
+            show: 'net',
+            prompt: 'My king on a8 is checkmated. Why can it not just take your queen on b7?',
+            options: ['Your king protects the queen', 'Kings are never allowed to capture', 'The queen is too strong to take'],
+            answer: 0,
+            why: 'A king can never move into check. Your king guards b7, so taking the queen would put my king right next to yours.',
+          },
+          {
+            kind: 'quiz',
+            fen: '6k1/5ppp/8/8/8/8/5PPP/4R1K1 w - - 0 1',
+            prompt: 'Before you look for a checkmate, what should you count first?',
+            options: ["The squares the enemy king can run to", 'How many pawns each side has', 'How many moves have been played'],
+            answer: 0,
+            why: 'Count the escape squares. If your check also covers all of them, it is checkmate.',
+          },
+        ],
+      },
+      {
+        id: 'c7-backrank',
+        title: 'Back-rank checkmate',
+        intro: 'A king stuck behind its own pawns on the back row is in danger. A rook or queen giving check along that row is checkmate, because the pawns block every escape.',
+        exercises: [
+          {
+            kind: 'move',
+            fen: '3r2k1/5ppp/8/8/8/8/5PPP/3RR1K1 w - - 0 1',
+            goal: { type: 'mate' },
+            solution: 'd1d8',
+            show: 'net',
+            prompt: 'Take my rook with check. It is checkmate!',
+            hint: 'Your rook on d1 can capture on d8.',
+            done: 'Back-rank mate. Your other rook guards e8, so nothing can block.',
+          },
+          {
+            kind: 'move',
+            fen: '6k1/5ppp/8/8/8/8/5PPP/1Q4K1 w - - 0 1',
+            goal: { type: 'mate' },
+            solution: 'b1b8',
+            show: 'net',
+            prompt: 'Same idea with your queen.',
+            hint: 'Get to my back row.',
+            done: 'The queen does it too. Watch out for this in your own games!',
+          },
+          {
+            kind: 'quiz',
+            prompt: 'How do you keep your own king safe from a back-rank checkmate?',
+            options: ['Push a pawn in front of your king, like h3, to give it a square', 'Put your queen in the corner', 'There is nothing you can do'],
+            answer: 0,
+            why: 'One pawn step gives your king an escape square. Players call it "luft", German for air.',
+          },
+        ],
+      },
+      {
+        id: 'c7-queen',
+        title: 'The queen kiss',
+        intro: 'A queen right next to the enemy king is checkmate when another of your pieces protects her. The king cannot take her, because that would be moving into check.',
+        exercises: [
+          {
+            kind: 'move',
+            fen: '5r1k/6pp/8/8/8/2Q5/1B6/6K1 w - - 0 1',
+            goal: { type: 'mate' },
+            solution: 'c3g7',
+            show: 'net',
+            prompt: 'Your queen and bishop line up on the long diagonal. Checkmate me.',
+            hint: 'Take the pawn next to my king. Your bishop protects the queen.',
+            done: 'Your queen gives check and covers g8, my own pawn blocks h7, and your bishop stops my king from taking her.',
+          },
+          {
+            kind: 'move',
+            fen: '5rk1/5ppp/8/6N1/8/3Q4/8/6K1 w - - 0 1',
+            goal: { type: 'mate' },
+            solution: 'd3h7',
+            show: 'net',
+            prompt: 'Now with a knight as the helper. Checkmate me.',
+            hint: 'Your knight on g5 guards h7.',
+            done: 'Queen on h7, knight guarding her. This one wins lots of games!',
+          },
+        ],
+      },
+      {
+        id: 'c7-smothered',
+        title: 'Smothered mate',
+        intro: 'When a king is surrounded by its own pieces, a knight check can be checkmate. Knights jump, so a knight check can never be blocked.',
+        exercises: [
+          {
+            kind: 'move',
+            fen: '6rk/6pp/8/6N1/8/8/8/6K1 w - - 0 1',
+            goal: { type: 'mate' },
+            solution: 'g5f7',
+            show: 'net',
+            prompt: 'My king is boxed in by my own rook and pawns. Checkmate it with your knight.',
+            hint: 'Which square lets your knight jump onto my king next?',
+            done: 'Smothered! My own pieces trapped my king.',
+          },
+          {
+            kind: 'line',
+            fen: '5r1k/6pp/7N/3Q4/8/8/8/6K1 w - - 0 1',
+            moves: ['d5g8', 'f8g8', 'h6f7'],
+            steps: ['Give your queen away with check on g8! My king cannot take her, because your knight guards g8.', 'My rook had to take. Now my king is smothered. Finish it!'],
+            prompt: 'A famous trick: sacrifice your queen so my rook blocks my own king.',
+            hint: 'Your queen can reach g8 along the diagonal.',
+            done: "That's the classic smothered mate. You gave up your queen and still won!",
+          },
+        ],
+      },
+      {
+        id: 'c7-fools',
+        title: 'The fastest checkmate',
+        intro: "Weak pawn moves next to your king can get you checkmated in just two moves. This is Fool's Mate. You play Black here.",
+        exercises: [
+          {
+            kind: 'move',
+            fen: 'rnbqkbnr/pppp1ppp/8/4p3/6P1/5P2/PPPPP2P/RNBQKBNR b KQkq g3 0 2',
+            goal: { type: 'mate' },
+            solution: 'd8h4',
+            show: 'net',
+            prompt: 'White pushed the f- and g-pawns and opened a line to the king. Checkmate in one!',
+            hint: 'Your queen can reach the diagonal to e1.',
+            done: "Fool's Mate! White's own pieces block every escape, and the open diagonal lets your queen in.",
+          },
+          {
+            kind: 'quiz',
+            prompt: 'Which early pawn moves weaken your king the most?',
+            options: ['The f- and g-pawns in front of your king', 'The d- and e-pawns in the middle', 'The a-pawn on the edge'],
+            answer: 0,
+            why: 'Pawns next to your king are its shield. Moving them early opens lines straight to it.',
+          },
+        ],
+      },
+      {
+        id: 'c7-mate2',
+        title: 'Checkmate in two',
+        intro: 'Sometimes a defender stops the checkmate. Take it away first, with check, and then the mate works.',
+        exercises: [
+          {
+            kind: 'line',
+            fen: '3qr1k1/5ppp/8/8/8/8/4RPPP/4R1K1 w - - 0 1',
+            moves: ['e2e8', 'd8e8', 'e1e8'],
+            steps: ['Take my rook on e8 with check.', 'My queen took back. Now your other rook finishes it.'],
+            prompt: 'My rook guards my back row. Remove it, then checkmate.',
+            hint: 'Your rooks are stacked on the e-file.',
+            done: 'Two moves, checkmate. Removing the defender is a key idea.',
+          },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'c8',
+    n: 8,
+    title: "Don't get checkmated",
+    blurb: 'What would get you checkmated: spot the threat before it happens, then stop it.',
+    lessons: [
+      {
+        id: 'c8-spot',
+        title: 'Spot the threat',
+        intro:
+          'Before every move, ask: what is my opponent threatening? A red arrow shows a move that would checkmate you. Orange arrows show enemy pieces aiming at your king and the squares around it.',
+        exercises: [
+          {
+            kind: 'quiz',
+            fen: 'rnb1k1nr/pppp1ppp/8/2b1p3/4P2q/2N5/PPPP1PPP/R1BQKBNR w KQkq - 4 4',
+            show: 'threat',
+            prompt: "It's your move. What am I threatening?",
+            options: ['Qxf2, checkmate', 'Qxe4, winning a pawn', 'Nothing much'],
+            answer: 0,
+            why: 'My queen and bishop both hit f2, and only your king guards it. Qxf2 would be checkmate.',
+          },
+          {
+            kind: 'move',
+            fen: 'rnb1k1nr/pppp1ppp/8/2b1p3/4P2q/2N5/PPPP1PPP/R1BQKBNR w KQkq - 4 4',
+            goal: { type: 'stop-mate' },
+            solution: 'g1h3',
+            show: 'threat',
+            prompt: 'Now stop it. Guard f2 or block the attack.',
+            hint: 'A knight or your queen can protect f2.',
+            done: 'Threat stopped. Always ask what your opponent wants before you move.',
+          },
+        ],
+      },
+      {
+        id: 'c8-scholar',
+        title: "Stop Scholar's Mate",
+        intro: "A queen and bishop aiming at f7 (or f2) is the most common way beginners get checkmated. You play Black here: learn to see it coming.",
+        exercises: [
+          {
+            kind: 'move',
+            fen: 'r1bqkbnr/pppp1ppp/2n5/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR b KQkq - 3 3',
+            goal: { type: 'stop-mate' },
+            solution: 'g7g6',
+            show: 'threat',
+            prompt: 'White threatens Qxf7, checkmate. Stop it!',
+            hint: 'Block the queen with a pawn, or guard f7 with your queen.',
+            done: 'Safe! Moves like g6, Qe7 or Qf6 all stop it.',
+          },
+          {
+            kind: 'quiz',
+            prompt: "Your opponent's queen and bishop both aim at f7. What is the simplest fix?",
+            options: ['Guard f7 or block the line, like g6 or Qe7', 'Attack their rook in the corner', 'Move your a-pawn'],
+            answer: 0,
+            why: 'A threat on one square is stopped by guarding that square or blocking the line to it.',
+          },
+        ],
+      },
+      {
+        id: 'c8-backrank',
+        title: 'Give your king air',
+        intro: 'A king behind three unmoved pawns has no escape square. One rook check on the back row is then checkmate. A single pawn step fixes it.',
+        exercises: [
+          {
+            kind: 'move',
+            fen: '4r1k1/R4ppp/8/8/8/8/5PPP/6K1 w - - 0 1',
+            goal: { type: 'stop-mate' },
+            solution: 'h2h3',
+            show: 'threat',
+            prompt: 'My rook threatens Re1, checkmate. Stop it!',
+            hint: 'Give your king a square to run to.',
+            done: 'Now your king can step to h2 if I check. That pawn move is called luft.',
+          },
+          {
+            kind: 'quiz',
+            fen: '4r1k1/R4ppp/8/8/8/7P/5PP1/6K1 b - - 0 1',
+            prompt: 'After h3, what happens if I check you with Re1?',
+            options: ['Your king steps to h2 and is safe', 'It is still checkmate', 'You lose your rook'],
+            answer: 0,
+            why: 'The pawn on h3 freed h2. A check with an escape square is just a check.',
+          },
+        ],
+      },
+      {
+        id: 'c8-only',
+        title: 'Find the defence',
+        intro: 'Threats can come from far away. A queen and bishop lined up on a long diagonal can checkmate a castled king. Find a move that breaks the line.',
+        exercises: [
+          {
+            kind: 'move',
+            fen: '6k1/1b3pp1/7p/3q4/8/8/5PPP/4R1K1 w - - 0 1',
+            goal: { type: 'stop-mate' },
+            solution: 'f2f3',
+            show: 'threat',
+            prompt: 'I threaten Qxg2, checkmate. My bishop backs up my queen. Stop it!',
+            hint: 'Put something on the diagonal between my queen and g2.',
+            done: 'Blocked. A check would not have helped: after my king steps away, the threat is still there.',
+          },
+          {
+            kind: 'quiz',
+            prompt: 'You are under a checkmate threat, and you can give a check. Does the check solve the problem?',
+            options: ['Only if the threat is gone after my reply', 'Yes, a check always helps', 'No, checks are never good'],
+            answer: 0,
+            why: 'After I answer your check, it is your move again, and my threat may still be there. Always check that it is really gone.',
+          },
+        ],
+      },
+    ],
+  },
 ];
 
 export const ALL_LESSONS: { course: Course; lesson: Lesson; index: number }[] = COURSES.flatMap((course) =>
@@ -834,6 +1123,20 @@ export function checkGoal(fen: string, uci: string, goal: Goal): { ok: boolean; 
       return goal.moves.includes(uci)
         ? { ok: true, why: goal.why ?? 'Exactly right!' }
         : { ok: false, why: m.san.includes('+') ? 'Check is tempting, but there is something better.' : 'Not this one. Try again!' };
+    case 'stop-mate': {
+      if (after.isCheckmate()) return { ok: true, why: 'Even better: that is checkmate!' };
+      const now = mateMovesOf(after);
+      if (now.length) return { ok: false, why: `I can still checkmate you with ${now[0].san}.` };
+      // A spite check doesn't count if the threat is back once I answer it.
+      if (after.inCheck()) {
+        for (const r of after.moves({ verbose: true })) {
+          const passed = nullMove(r.after);
+          const again = passed ? mateMovesOf(passed) : [];
+          if (again.length) return { ok: false, why: `That check doesn't solve it: after ${r.san}, I still threaten ${again[0].san}.` };
+        }
+      }
+      return { ok: true, why: "Threat stopped! I can't checkmate you now." };
+    }
   }
 }
 
@@ -888,6 +1191,7 @@ export function taskLabel(ex: Exercise): string {
         develop: 'Bring out a piece',
         center: 'Take the center',
         exact: 'Find the best move',
+        'stop-mate': 'Stop the checkmate',
       }[ex.goal.type];
   }
 }

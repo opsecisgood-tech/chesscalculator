@@ -6,6 +6,8 @@ export type ArrowMode = 'best' | 'lines' | 'off';
 export type Side = 'w' | 'b';
 /** 'standard' is the usual board (chess.com); 'mirrored' shows the files h…a, so the king and queen trade places (Duolingo). */
 export type BoardLayout = 'standard' | 'mirrored';
+/** King-danger arrows: none, toward your own king, or toward both kings. */
+export type DangerMode = 'off' | 'mine' | 'both';
 
 export interface Settings {
   elo: number;
@@ -31,6 +33,8 @@ export interface Settings {
   coachPause: boolean;
   /** Point out threats against you and chances you have. */
   coachWarn: boolean;
+  /** Arrows from enemy pieces toward your king, and checkmate threats. */
+  danger: DangerMode;
 }
 
 export const DEFAULTS: Settings = {
@@ -51,6 +55,7 @@ export const DEFAULTS: Settings = {
   coachLevel: 1,
   coachPause: true,
   coachWarn: true,
+  danger: 'mine',
 };
 
 const KEY = 'chesscalc:settings:v1';
@@ -71,6 +76,7 @@ export function loadSettings(): Settings {
       delete saved.mode;
       const s = { ...DEFAULTS, ...saved } as Settings;
       if (s.layout !== 'mirrored') s.layout = 'standard';
+      if (!['off', 'mine', 'both'].includes(s.danger)) s.danger = 'mine';
       s.coachLevel = Math.max(0, Math.min(4, Math.round(Number(s.coachLevel)) || 0));
       s.generosity = Math.max(0, Math.min(100, Number(s.generosity) || 0));
       return s;

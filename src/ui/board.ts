@@ -40,6 +40,29 @@ const FILES = 'abcdefgh';
 const isLight = (sq: string) => (sq.charCodeAt(0) - 97 + (sq.charCodeAt(1) - 49)) % 2 === 1;
 const USER_COLORS = { default: '#3f9b4f', shift: '#d0453b', alt: '#3d7bd9', ctrl: '#e9a23b' };
 
+/** The pens for drawing your own arrows and circles. */
+export const PEN_COLORS: { id: string; color: string; label: string }[] = [
+  { id: 'green', color: USER_COLORS.default, label: 'Green' },
+  { id: 'red', color: USER_COLORS.shift, label: 'Red' },
+  { id: 'blue', color: USER_COLORS.alt, label: 'Blue' },
+  { id: 'orange', color: USER_COLORS.ctrl, label: 'Orange' },
+];
+
+/** King-danger drawings: the checkmate move, pieces aiming at a king, your own attack, your own mate square. */
+export const DANGER_COLORS = {
+  mate: '#e5484d',
+  aim: '#f28c38',
+  chance: '#2fb380',
+  gold: '#f4c531',
+};
+
+/** A square tinted by the app, e.g. the squares around a king in danger. */
+export interface Tint {
+  square: Square;
+  color: string;
+  opacity?: number;
+}
+
 function parseBoard(fen: string): Map<Square, PieceCode> {
   const out = new Map<Square, PieceCode>();
   const rows = fen.split(' ')[0].split('/');
@@ -90,6 +113,7 @@ export class Board {
   private squaresEl: HTMLDivElement;
   private piecesEl: HTMLDivElement;
   private svg: SVGSVGElement;
+  private tintsEl: SVGSVGElement;
   private badgeEl: HTMLDivElement;
   private promoEl: HTMLDivElement;
   private coordsEl: HTMLDivElement;
@@ -99,7 +123,14 @@ export class Board {
   private mirrored: boolean;
   private selected: Square | null = null;
   private drag: Drag | null = null;
-  private rightStart: Square | null = null;
+  /** An arrow being drawn: with the right button, or with any press in draw mode. */
+  private sketch: { pointerId: number; from: Square; to: Square | null; color: string } | null = null;
+  /** Draw mode: left-button and touch presses draw arrows instead of moving pieces. */
+  private drawMode = false;
+  private penColor = USER_COLORS.default;
+  /** Told how many arrows and circles the user has drawn, whenever that changes. */
+  onDrawingsChange: ((count: number) => void) | null = null;
+  private tints: Tint[] = [];
   private lastMove: [Square, Square] | null = null;
   private check: Square | null = null;
   private engineArrows: Arrow[] = [];
@@ -124,11 +155,12 @@ export class Board {
     this.mirrored = opts.mirrored ?? false;
     this.el = document.createElement('div');
     this.el.className = 'cb';
-    this.el.innerHTML = `<div class="cb-squares"></div><div class="cb-coords" aria-hidden="true"></div><div class="cb-pieces"></div><svg class="cb-arrows" viewBox="0 0 800 800" aria-hidden="true"></svg><div class="cb-badges"></div><div class="cb-promo" hidden></div>`;
+    this.el.innerHTML = `<div class="cb-squares"></div><svg class="cb-tints" viewBox="0 0 800 800" aria-hidden="true"></svg><div class="cb-coords" aria-hidden="true"></div><div class="cb-pieces"></div><svg class="cb-arrows" viewBox="0 0 800 800" aria-hidden="true"></svg><div class="cb-badges"></div><div class="cb-promo" hidden></div>`;
     this.squaresEl = this.el.querySelector('.cb-squares')!;
     this.coordsEl = this.el.querySelector('.cb-coords')!;
     this.piecesEl = this.el.querySelector('.cb-pieces')!;
     this.svg = this.el.querySelector('.cb-arrows')!;
+    this.tintsEl = this.el.querySelector('.cb-tints')!;
     this.badgeEl = this.el.querySelector('.cb-badges')!;
     this.promoEl = this.el.querySelector('.cb-promo')!;
     for (let i = 0; i < 64; i++) {
@@ -240,6 +272,7 @@ export class Board {
     }
     requestAnimationFrame(() => this.pieces.forEach((p) => p.el.classList.remove('no-anim')));
     this.drawArrows();
+    this.drawTints();
     this.drawBadges();
   }
 
@@ -340,7 +373,58 @@ export class Board {
     this.userArrows = [];
     this.userMarks = [];
     this.drawArrows();
+    this.onDrawingsChange?.(0);
   }
+
+  /** How many arrows and circles the user has drawn. */
+  drawingCount(): number {
+    return this.userArrows.length + this.userMarks.length;
+  }
+
+  /** In draw mode a drag draws an arrow and a tap draws a circle; pieces don't move. */
+  setDrawMode(on: boolean) {
+    if (on === this.drawMode) return;
+    this.drawMode = on;
+    this.el.classList.toggle('drawing', on);
+    if (this.drag) this.endDrag();
+    this.cancelSketch();
+    if (on && this.selected && !this.freeMode) {
+      this.selected = null;
+      this.refreshHighlights();
+    }
+  }
+
+  isDrawMode(): boolean {
+    return this.drawMode;
+  }
+
+  /** The color new arrows and circles get (Shift, Alt and Ctrl still pick red, blue and orange). */
+  setPenColor(color: string) {
+    this.penColor = color;
+    this.el.style.setProperty('--pen-ring', color);
+  }
+
+  getPenColor(): string {
+    return this.penColor;
+  }
+
+  /** Soft color washes on squares, under the pieces' arrows. */
+  setTints(tints: Tint[]) {
+    this.tints = tints;
+    this.drawTints();
+  }
+
+  private drawTints() {
+    let html = '';
+    for (const t of this.tints) {
+      const [x, y] = this.xy(t.square);
+      html += `<rect x="${x * 100}" y="${y * 100}" width="100" height="100" fill="${t.color}" opacity="${t.opacity ?? 0.35}"/>`;
+    }
+    if (html === this.tintHtml) return;
+    this.tintHtml = html;
+    this.tintsEl.innerHTML = html;
+  }
+  private tintHtml = '';
 
   /** Shows (or with null, removes) the badge in one slot. Unchanged badges keep their element, so they don't pop again. */
   setBadge(square: Square | null, html = '', slot = 'grade') {
@@ -452,9 +536,12 @@ export class Board {
       const cy = y * 100 + (full ? 50 : 24);
       html += `<path class="cb-star${full ? '' : ' small'}" d="${starPath(cx, cy, full ? 30 : 19)}"/>`;
     }
-    for (const m of [...this.engineMarks, ...this.userMarks]) {
+    const sk = this.sketch;
+    const previewMark = sk && sk.to === sk.from ? { square: sk.from, color: sk.color } : null;
+    for (const m of [...this.engineMarks, ...this.userMarks, ...(previewMark ? [previewMark] : [])]) {
       const [x, y] = this.xy(m.square);
-      html += `<circle cx="${x * 100 + 50}" cy="${y * 100 + 50}" r="44" fill="none" stroke="${m.color}" stroke-width="7" opacity=".85"/>`;
+      const op = m === previewMark ? '.5' : '.85';
+      html += `<circle cx="${x * 100 + 50}" cy="${y * 100 + 50}" r="44" fill="none" stroke="${m.color}" stroke-width="7" opacity="${op}"/>`;
     }
     // Weaker arrows first so the strongest sits on top. New arrows grow out of their piece.
     const all = [...[...this.engineArrows].reverse(), ...this.userArrows];
@@ -464,6 +551,8 @@ export class Board {
       keys.add(key);
       html += this.arrowSvg(a, !this.shownArrows.has(key));
     }
+    // The arrow being drawn follows the pointer, a little see-through until it's let go.
+    if (sk && sk.to && sk.to !== sk.from) html += this.arrowSvg({ from: sk.from, to: sk.to, color: sk.color, opacity: 0.55, width: 14 }, false);
     this.shownArrows = keys;
     // Same picture as before: leave the DOM alone so nothing flickers or replays.
     const plain = html.replace(/ class="arw-new" style="[^"]*"/g, '');
@@ -603,8 +692,21 @@ export class Board {
     }
     const sq = this.squareFromPoint(e.clientX, e.clientY);
     if (!sq) return;
-    if (e.button === 2) {
-      this.rightStart = sq;
+    // A second press while drawing (another finger): drop the arrow in progress.
+    if (this.sketch) {
+      this.cancelSketch();
+      return;
+    }
+    if (e.button === 2 || (e.button === 0 && this.drawMode)) {
+      e.preventDefault();
+      if (this.drag) this.endDrag();
+      this.sketch = { pointerId: e.pointerId, from: sq, to: sq, color: this.colorFor(e) };
+      try {
+        this.el.setPointerCapture(e.pointerId);
+      } catch {
+        /* the window listeners still see the release */
+      }
+      this.drawArrows();
       return;
     }
     if (e.button !== 0) return;
@@ -616,7 +718,6 @@ export class Board {
       this.endDrag();
       if (other) return;
     }
-    this.clearUserDrawings();
     if (this.selected && this.selected !== sq) {
       const dests = this.opts.dests(this.selected) ?? [];
       if (dests.includes(sq)) {
@@ -650,6 +751,20 @@ export class Board {
   };
 
   private onMoveEvt = (e: PointerEvent) => {
+    const sk = this.sketch;
+    if (sk && e.pointerId === sk.pointerId) {
+      // The button came up somewhere we didn't hear about.
+      if (e.pointerType === 'mouse' && e.buttons === 0) {
+        this.cancelSketch();
+        return;
+      }
+      const to = this.squareFromPoint(e.clientX, e.clientY);
+      if (to !== sk.to) {
+        sk.to = to;
+        this.drawArrows();
+      }
+      return;
+    }
     const d = this.drag;
     if (!d || e.pointerId !== d.pointerId) return;
     // The mouse button is up but we never got the release (it happened elsewhere): let go.
@@ -671,29 +786,16 @@ export class Board {
   };
 
   private onUp = (e: PointerEvent) => {
-    if (this.rightStart && e.button === 2) {
-      const end = this.squareFromPoint(e.clientX, e.clientY);
-      const start = this.rightStart;
-      this.rightStart = null;
-      if (!end) return;
-      const color = e.shiftKey
-        ? USER_COLORS.shift
-        : e.altKey
-          ? USER_COLORS.alt
-          : e.ctrlKey || e.metaKey
-            ? USER_COLORS.ctrl
-            : USER_COLORS.default;
-      if (end === start) {
-        const i = this.userMarks.findIndex((m) => m.square === end);
-        if (i >= 0 && this.userMarks[i].color === color) this.userMarks.splice(i, 1);
-        else if (i >= 0) this.userMarks[i].color = color;
-        else this.userMarks.push({ square: end, color });
-      } else {
-        const i = this.userArrows.findIndex((a) => a.from === start && a.to === end);
-        if (i >= 0 && this.userArrows[i].color === color) this.userArrows.splice(i, 1);
-        else if (i >= 0) this.userArrows[i].color = color;
-        else this.userArrows.push({ from: start, to: end, color, opacity: 0.8, width: 14 });
+    const sk = this.sketch;
+    if (sk && e.pointerId === sk.pointerId) {
+      this.sketch = null;
+      try {
+        if (this.el.hasPointerCapture?.(sk.pointerId)) this.el.releasePointerCapture(sk.pointerId);
+      } catch {
+        /* already released */
       }
+      const end = this.squareFromPoint(e.clientX, e.clientY);
+      if (end) this.toggleDrawing(sk.from, end, sk.color);
       this.drawArrows();
       return;
     }
@@ -740,19 +842,60 @@ export class Board {
     this.place(d.el, d.from);
   };
 
+  /** Shift draws red, Alt blue, Ctrl orange; otherwise the chosen pen. */
+  private colorFor(e: PointerEvent): string {
+    if (e.shiftKey) return USER_COLORS.shift;
+    if (e.altKey) return USER_COLORS.alt;
+    if (e.ctrlKey || e.metaKey) return USER_COLORS.ctrl;
+    return this.penColor;
+  }
+
+  /** Adds an arrow (or a circle when start and end match); drawing the same one again removes it. */
+  private toggleDrawing(start: Square, end: Square, color: string) {
+    if (end === start) {
+      const i = this.userMarks.findIndex((m) => m.square === end);
+      if (i >= 0 && this.userMarks[i].color === color) this.userMarks.splice(i, 1);
+      else if (i >= 0) this.userMarks[i].color = color;
+      else this.userMarks.push({ square: end, color });
+    } else {
+      const i = this.userArrows.findIndex((a) => a.from === start && a.to === end);
+      if (i >= 0 && this.userArrows[i].color === color) this.userArrows.splice(i, 1);
+      else if (i >= 0) this.userArrows[i].color = color;
+      else this.userArrows.push({ from: start, to: end, color, opacity: 0.8, width: 14 });
+    }
+    this.onDrawingsChange?.(this.drawingCount());
+  }
+
+  private cancelSketch() {
+    const sk = this.sketch;
+    if (!sk) return;
+    this.sketch = null;
+    try {
+      if (this.el.hasPointerCapture?.(sk.pointerId)) this.el.releasePointerCapture(sk.pointerId);
+    } catch {
+      /* already released */
+    }
+    this.drawArrows();
+  }
+
   private onCancel = (e: PointerEvent) => {
+    if (this.sketch && e.pointerId === this.sketch.pointerId) {
+      this.cancelSketch();
+      return;
+    }
     if (this.drag && e.pointerId !== this.drag.pointerId) return;
-    this.rightStart = null;
     this.endDrag();
   };
 
   /** Capture ended while still holding a piece (the browser took the pointer away). */
   private onLostCapture = (e: PointerEvent) => {
     if (this.drag?.pointerId === e.pointerId) this.endDrag();
+    // A normal release clears the sketch first, so one still here was really lost.
+    if (this.sketch?.pointerId === e.pointerId) this.cancelSketch();
   };
 
   private onBlur = () => {
-    this.rightStart = null;
+    this.cancelSketch();
     this.endDrag();
   };
 

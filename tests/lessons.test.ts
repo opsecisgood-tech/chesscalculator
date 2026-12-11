@@ -16,8 +16,8 @@ import {
 const exercises = ALL_LESSONS.flatMap(({ lesson }) => lesson.exercises.map((ex, i) => ({ id: `${lesson.id}#${i}`, ex })));
 
 describe('course structure', () => {
-  it('has six numbered courses with unique lesson ids', () => {
-    expect(COURSES.map((c) => c.n)).toEqual([1, 2, 3, 4, 5, 6]);
+  it('has eight numbered courses with unique lesson ids', () => {
+    expect(COURSES.map((c) => c.n)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
     const ids = ALL_LESSONS.map((l) => l.lesson.id);
     expect(new Set(ids).size).toBe(ids.length);
     for (const c of COURSES) expect(c.lessons.length).toBeGreaterThan(0);
@@ -173,5 +173,67 @@ describe('opening rules', () => {
     expect(openingRule(fen, 'd1e2')).toMatch(/queen/);
     expect(openingRule(fen, 'e1e2')).toMatch(/king/);
     expect(openingRule(fen, 'f3g5')).toMatch(/already moved/);
+  });
+});
+
+describe('checkmate courses', () => {
+  const lesson = (id: string) => ALL_LESSONS.find((l) => l.lesson.id === id)!.lesson;
+
+  it('ends the two-move lines in checkmate', () => {
+    for (const id of ['c7-smothered', 'c7-mate2']) {
+      for (const ex of lesson(id).exercises) {
+        if (ex.kind !== 'line') continue;
+        const chess = new Chess(ex.fen);
+        for (const uci of ex.moves) chess.move({ from: uci.slice(0, 2), to: uci.slice(2, 4) });
+        expect(chess.isCheckmate(), id).toBe(true);
+      }
+    }
+  });
+
+  it('only uses forced replies in the checkmate lines', () => {
+    // The smothered mate: after Qg8+ the rook must take (the knight guards g8).
+    const chess = new Chess('5r1k/6pp/7N/3Q4/8/8/8/6K1 w - - 0 1');
+    chess.move('Qg8+');
+    expect(chess.moves()).toEqual(['Rxg8']);
+  });
+
+  it('shows a checkmated king in the "why is it mate" quiz', () => {
+    const ex = lesson('c7-net').exercises[1];
+    expect(ex.kind === 'quiz' && new Chess(ex.fen!).isCheckmate()).toBe(true);
+  });
+
+  it('accepts every real defence to a mate threat and turns down the rest', () => {
+    const fen = 'rnb1k1nr/pppp1ppp/8/2b1p3/4P2q/2N5/PPPP1PPP/R1BQKBNR w KQkq - 4 4';
+    // g3 counts too: the pawn blocks the queen's path to f2.
+    for (const good of ['g1h3', 'd1e2', 'd1f3', 'g2g3']) expect(checkGoal(fen, good, { type: 'stop-mate' }).ok, good).toBe(true);
+    const bad = checkGoal(fen, 'a2a3', { type: 'stop-mate' });
+    expect(bad.ok).toBe(false);
+    expect(bad.why).toMatch(/Qxf2#/);
+  });
+
+  it('does not count a check that leaves the threat in place', () => {
+    const fen = '6k1/1b3pp1/7p/3q4/8/8/5PPP/4R1K1 w - - 0 1';
+    const r = checkGoal(fen, 'e1e8', { type: 'stop-mate' });
+    expect(r.ok).toBe(false);
+    expect(r.why).toMatch(/still threaten Qxg2#/);
+    expect(checkGoal(fen, 'f2f3', { type: 'stop-mate' }).ok).toBe(true);
+    expect(checkGoal(fen, 'e1e4', { type: 'stop-mate' }).ok).toBe(true);
+  });
+
+  it('accepts luft against a back-rank threat', () => {
+    const fen = '4r1k1/R4ppp/8/8/8/8/5PPP/6K1 w - - 0 1';
+    // Ra8 works too: it pins my rook to my king.
+    for (const good of ['h2h3', 'g2g3', 'h2h4', 'g1f1', 'a7a8']) expect(checkGoal(fen, good, { type: 'stop-mate' }).ok, good).toBe(true);
+    expect(checkGoal(fen, 'a7b7', { type: 'stop-mate' }).ok).toBe(false);
+  });
+
+  it('has a real mate threat in every threat exercise that is not solved yet', () => {
+    for (const { lesson: l } of ALL_LESSONS) {
+      for (const ex of l.exercises) {
+        if (ex.kind !== 'move' || ex.goal.type !== 'stop-mate') continue;
+        const passed = new Chess(ex.fen.replace(/ [wb] /, (m) => (m === ' w ' ? ' b ' : ' w ')).replace(/ [a-h][36] /, ' - '));
+        expect(passed.moves().some((m) => m.endsWith('#')), l.id).toBe(true);
+      }
+    }
   });
 });
