@@ -13,6 +13,8 @@ export interface ChatHost {
   context(): ChatContext | null;
   /** Draws (or clears, with []) the chat's arrows on the board for the current position. */
   showArrows(arrows: ChatArrow[]): void;
+  /** The chess engine is working (the coach's move, a hint, grading): smart chat waits for it. */
+  engineBusy?(): boolean;
 }
 
 interface Prefs {
@@ -341,23 +343,42 @@ export class ChatPanel {
    */
   positionChanged() {
     clearTimeout(this.followTimer);
+    // Stop reading the old position at once: the engine is about to work out the coach's reply.
+    this.llm.cancelWarm();
     if (!this.llm.ready) return;
     this.followTimer = window.setTimeout(() => this.follow(), 900);
   }
 
-  /** Feeds the game to smart chat. `now`: even on the coach's turn (the player is about to ask). */
-  private follow(now = false) {
+  /**
+   * Feeds the game to smart chat. It waits until the chess engine is done and the page is idle, so
+   * reading never slows the coach or the board down. `now`: right away, even on the coach's turn
+   * (the player is about to ask).
+   */
+  private follow(now = false, waited = 0) {
+    clearTimeout(this.followTimer);
     if (!this.llm.ready || this.abort) return;
-    const ctx = this.host.context();
-    if (!ctx) return;
-    // The coach is about to reply, which would change the facts straight away: wait for its move.
-    if (!now && ctx.view === 'play' && !ctx.over && turnOf(ctx.fen) !== ctx.side) return;
-    this.following = true;
-    this.paintPill();
-    void this.llm.warm(buildMessages([], '', ctx)).finally(() => {
-      this.following = false;
+    if (!now && this.host.engineBusy?.() && waited < 12000) {
+      this.followTimer = window.setTimeout(() => this.follow(false, waited + 500), 500);
+      return;
+    }
+    const run = () => {
+      if (!this.llm.ready || this.abort) return;
+      const ctx = this.host.context();
+      if (!ctx) return;
+      // The coach is about to reply, which would change the facts straight away: wait for its move.
+      if (!now && ctx.view === 'play' && !ctx.over && turnOf(ctx.fen) !== ctx.side) return;
+      this.following = true;
       this.paintPill();
-    });
+      // The engine's view goes at the very end. Once the engine is done it's final, so it's read now
+      // too; if the engine is still thinking it's left out, and read when a question comes.
+      const facts = this.host.engineBusy?.() ? { ...ctx, best: null, score: null } : ctx;
+      void this.llm.warm(buildMessages([], '', facts)).finally(() => {
+        this.following = false;
+        this.paintPill();
+      });
+    };
+    if (now || typeof window.requestIdleCallback !== 'function') run();
+    else window.requestIdleCallback(run, { timeout: 2000 });
   }
 
   private syncSend() {

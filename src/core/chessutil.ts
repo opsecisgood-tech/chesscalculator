@@ -190,6 +190,25 @@ export interface Threat {
  */
 export function winningCaptures(chess: Chess, minGain = 1): Threat[] {
   const fen = chess.fen();
+  // The coach's notes, its narration, the reasons for moves and the chat all ask about the same
+  // positions after each move, and this is the slow part (every move, each one checked for mate).
+  const key = `${fen}|${minGain}`;
+  const hit = CAPTURES.get(key);
+  if (hit) {
+    CAPTURES.delete(key);
+    CAPTURES.set(key, hit);
+    return hit.slice();
+  }
+  const out = findCaptures(chess, fen, minGain);
+  CAPTURES.set(key, out);
+  if (CAPTURES.size > 300) CAPTURES.delete(CAPTURES.keys().next().value!);
+  return out.slice();
+}
+
+/** Recent answers of winningCaptures, oldest first. */
+const CAPTURES = new Map<string, Threat[]>();
+
+function findCaptures(chess: Chess, fen: string, minGain: number): Threat[] {
   const out: Threat[] = [];
   for (const m of chess.moves({ verbose: true })) {
     if (m.san.endsWith('#')) {

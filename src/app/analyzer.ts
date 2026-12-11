@@ -59,6 +59,11 @@ export class Analyzer {
     return this.focusRunning;
   }
 
+  /** Any engine work at all: the board's position, grading in the background, or scoring a move. */
+  isBusy(): boolean {
+    return this.focusRunning || this.reviewing || this.scoring;
+  }
+
   /** Analyses the position on the board, reusing a finished result when it is good enough. */
   setFocus(req: FocusRequest) {
     const gen = ++this.generation;

@@ -107,7 +107,9 @@ export class LocalLlm {
       if (cachedBytes > 0) this.set({ kind: 'loading', model });
       await w.loadModelFromUrl(model.url, {
         n_ctx: 2048,
-        n_batch: 512,
+        // Small batches: reading the game can be stopped within a second when a move is played,
+        // and what was read so far is kept. Reading is just as fast as with big batches.
+        n_batch: 64,
         n_gpu_layers: opts.gpu ? undefined : 0,
         progressCallback: ({ loaded, total }) => {
           if (gen !== this.generation) return;
@@ -129,6 +131,7 @@ export class LocalLlm {
 
   private warmed = '';
   private warming: Promise<void> | null = null;
+  private warmStop: AbortController | null = null;
   /** The newest facts that arrived while the model was still reading older ones. */
   private nextWarm: LlmMessage[] | null = null;
 
@@ -146,20 +149,33 @@ export class LocalLlm {
     }
     if (this.warmed === key) return Promise.resolve();
     const w = this.wllama;
+    const stop = (this.warmStop = new AbortController());
     this.warming = (async () => {
       try {
-        await w.createChatCompletion({ messages: [messages[0], { role: 'user', content: 'Hi' }], max_tokens: 1, temperature: 0 });
-        this.warmed = key;
+        await w.createChatCompletion({
+          messages: [messages[0], { role: 'user', content: 'Hi' }],
+          max_tokens: 1,
+          temperature: 0,
+          abortSignal: stop.signal,
+        });
+        if (!stop.signal.aborted) this.warmed = key;
       } catch {
         /* only a head start: the question will read it anyway */
       } finally {
         this.warming = null;
+        if (this.warmStop === stop) this.warmStop = null;
       }
       const next = this.nextWarm;
       this.nextWarm = null;
       if (next && this.wllama === w) await this.warm(next);
     })();
     return this.warming;
+  }
+
+  /** Stops reading ahead (a move was just played, and the chess engine needs the processor). Keeps what was read. */
+  cancelWarm() {
+    this.nextWarm = null;
+    this.warmStop?.abort();
   }
 
   /**

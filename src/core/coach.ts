@@ -202,6 +202,19 @@ const CENTER = new Set<string>(['d4', 'e4', 'd5', 'e5']);
  * 'you' talks to the player about their move, 'me' is the coach's own move.
  */
 export function simpleWhy(fen: string, uci: string, who: Who = 'you'): Why {
+  // Asked again and again for the same move (notes, narration, hints, chat): remember recent answers.
+  const key = `${fen}|${uci}|${who}`;
+  const hit = WHY.get(key);
+  if (hit) return { ...hit };
+  const why = findWhy(fen, uci, who);
+  WHY.set(key, why);
+  if (WHY.size > 300) WHY.delete(WHY.keys().next().value!);
+  return { ...why };
+}
+
+const WHY = new Map<string, Why>();
+
+function findWhy(fen: string, uci: string, who: Who): Why {
   let chess: Chess;
   try {
     chess = new Chess(fen);

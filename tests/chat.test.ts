@@ -220,6 +220,15 @@ describe('facts for the language model', () => {
     expect(logPart(after).startsWith(logPart(before))).toBe(true);
   });
 
+  it("puts the engine's view last, so what was read ahead is the start of the full facts", () => {
+    const fen = 'rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2';
+    const full = ctx({ fen, best: 'g1f3', score: { cp: 30 }, log: [{ no: 1, color: 'w', who: 'you', san: 'e4', note: '' }] });
+    const ahead = buildMessages([], '', { ...full, best: null, score: null })[0].content;
+    const asked = buildMessages([], 'what now?', full)[0].content;
+    expect(asked.startsWith(ahead)).toBe(true);
+    expect(asked.slice(ahead.length)).toBe("\n- Who is better: It's about even.\n- Best move for you (the engine's choice): Nf3. It brings your knight into the game.");
+  });
+
   it('drops old moves twenty at a time in long games', () => {
     const long: LogEntry[] = Array.from({ length: 45 }, (_, i) => ({ no: Math.floor(i / 2) + 1, color: i % 2 ? 'b' : 'w', who: i % 2 ? 'me' : 'you', san: 'a3', note: '' }));
     const text = gameLog(ctx({ log: long }));

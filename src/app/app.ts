@@ -420,6 +420,7 @@ export class App {
       });
       this.chat = new ChatPanel(this.q('.chat'), {
         context: () => this.chatContext(),
+        engineBusy: () => this.analyzer.isBusy(),
         showArrows: (a) => this.showChatArrows(a),
       });
       this.chat.setView(this.view);
@@ -1645,6 +1646,7 @@ export class App {
     const white = top ? toWhite(lineScore(top), turnOf(fen)) : null;
     const outcome = this.outcome();
     const mine = [...played].reverse().find((p) => p.color === side);
+    const lastCoach = [...played].reverse().find((p) => p.color !== side);
     const note = mine ? this.coachNotes.get(this.gradeKey(mine.fenBefore, mine.uci)) : undefined;
     const lastPly = this.game.lastPly;
     const narr = lastPly && lastPly.color !== side ? this.narration() : null;
@@ -1658,7 +1660,7 @@ export class App {
       view: 'play',
       fen,
       side,
-      log: played.map((p) => this.logEntry(p)),
+      log: played.map((p) => this.logEntry(p, p === lastCoach)),
       best: this.bestHere(),
       score: white && !outcome ? (side === 'w' ? white : negate(white)) : null,
       opening: openingName(this.game.fens()),
@@ -1669,27 +1671,31 @@ export class App {
     };
   }
 
-  /** Why the coach played one of its moves (cached: the chat asks for every move of the game). */
+  /** Why the coach played one of its moves, kept for the rest of the game so the chat's log never changes. */
   private whyCache = new Map<string, string>();
-  private coachWhy(p: Ply): string {
+  private coachWhy(p: Ply, compute = true): string {
     const key = this.gradeKey(p.fenBefore, p.uci);
     let why = this.whyCache.get(key);
-    if (why === undefined) {
+    if (why === undefined && compute) {
       why = simpleWhy(p.fenBefore, p.uci, 'me').text;
       this.whyCache.set(key, why);
     }
-    return why;
+    return why ?? '';
   }
 
-  /** One move for the chat's game log: the coach's note on your move, or why it played its own. */
-  private logEntry(p: Ply): LogEntry {
+  /**
+   * One move for the chat's game log, kept short (the model reads it after every move): the coach's
+   * verdict on your move, or why it played its own. Only the coach's latest move gets a reason worked
+   * out; older ones keep the reason they got then, so a game loaded from storage costs nothing extra.
+   */
+  private logEntry(p: Ply, latestCoachMove: boolean): LogEntry {
     const you = p.color === this.settings.side;
     let text = '';
     if (you) {
       const n = this.coachNotes.get(this.gradeKey(p.fenBefore, p.uci));
-      if (n) text = [sentence(n.title), n.text].filter(Boolean).join(' ');
-    } else text = this.coachWhy(p);
-    if (text.length > 150) text = `${text.slice(0, 147).replace(/\s+\S*$/, '')}…`;
+      if (n) text = `${sentence(n.title)}${n.better ? ` Better was ${n.better.san}.` : ''}`;
+    } else text = this.coachWhy(p, latestCoachMove);
+    if (text.length > 90) text = `${text.slice(0, 87).replace(/\s+\S*$/, '')}…`;
     return { no: parseInt(p.fenBefore.split(' ')[5] ?? '1', 10) || 1, color: p.color, who: you ? 'you' : 'me', san: p.san, note: text };
   }
 

@@ -466,20 +466,14 @@ export function nowFacts(ctx: ChatContext): string {
   lines.push(`You play ${SIDE[you]} and I play ${SIDE[coach]}. It's ${yourTurn ? 'your' : 'my'} turn.`);
   lines.push(`Your pieces: ${pieceList(chess, you)}.`);
   lines.push(`My pieces: ${pieceList(chess, coach)}.`);
-  lines.push(materialText(chess, you, ctx.score));
+  const plain = materialText(chess, you);
+  lines.push(plain);
   if (chess.inCheck()) lines.push(yourTurn ? 'Your king is in check.' : 'My king is in check.');
   if (ctx.opening) lines.push(`Opening: ${ctx.opening}.`);
   if (ctx.over) {
     lines.push(`The game is over. ${ctx.over}`);
     return lines.map((l) => `- ${l}`).join('\n');
   }
-  if (yourTurn && ctx.best) {
-    const san = sanOf(ctx.fen, ctx.best);
-    const why = simpleWhy(ctx.fen, ctx.best, 'you').text;
-    if (san) lines.push(`Best move for you (the engine's choice): ${san}.${why ? ` ${why}` : ''}`);
-  }
-  const v = verdict(ctx.score);
-  if (v) lines.push(`Who is better: ${v}`);
   const d = kingDanger(ctx.fen, you, 'coach');
   lines.push(d && dangerRank(d.level) >= 1 ? `Your king: ${d.text}` : 'Your king is safe.');
   if (yourTurn) {
@@ -489,6 +483,18 @@ export function nowFacts(ctx: ChatContext): string {
     if (att?.mateNow) lines.push(`You can checkmate me right now with ${att.mates[0].san}.`);
     const grab = looseFor(ctx.fen, coach)[0];
     if (grab) lines.push(`You can win my ${NAME[grab.move.captured!]} on ${grab.move.to} with ${grab.move.san}.`);
+  }
+  // The engine's view comes last: it arrives a moment later and changes as the engine thinks, and
+  // at the end it costs the model only these few lines to read again, not the whole position.
+  const v = verdict(ctx.score);
+  if (v) {
+    const edge = materialText(chess, you, ctx.score);
+    lines.push(`Who is better: ${v}${edge !== plain ? ` ${edge}` : ''}`);
+  }
+  if (yourTurn && ctx.best) {
+    const san = sanOf(ctx.fen, ctx.best);
+    const why = simpleWhy(ctx.fen, ctx.best, 'you').text;
+    if (san) lines.push(`Best move for you (the engine's choice): ${san}.${why ? ` ${why}` : ''}`);
   }
   return lines.map((l) => `- ${l}`).join('\n');
 }
