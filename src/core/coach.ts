@@ -220,7 +220,13 @@ export function simpleWhy(fen: string, uci: string, who: Who = 'you'): Why {
     const cv = m.isEnPassant() ? 1 : VALUE[m.captured];
     if (gain >= cv - 0.01 && gain >= 1) return { kind: 'win', text: `It wins ${their(who)} ${NAME[m.captured]} for free.` };
     if (gain >= 1) return { kind: 'win', text: `It wins material: ${their(who)} ${NAME[m.captured]} is worth more than ${own(who)} ${NAME[m.piece]}.` };
-    if (gain >= 0) return { kind: 'trade', text: 'It trades pieces evenly.' };
+    if (gain >= 0) {
+      const what = m.piece === m.captured ? `${NAME[m.piece]}s` : 'pieces';
+      return { kind: 'trade', text: `It trades ${what} evenly.` };
+    }
+  }
+  if (chess.inCheck()) {
+    return { kind: 'save', text: m.piece === 'k' ? `It moves ${own(who)} king out of check.` : 'It blocks the check.' };
   }
   // Threats the other side had before this move, and whether they are gone after it.
   const before = threatsBy(fen, opp);
@@ -373,7 +379,7 @@ export function coachFeedback(input: CoachInput): CoachNote | null {
           tone: 'bad',
           title: `Oops, your ${NAME[m.piece]} can be taken!`,
           text: defended
-            ? `I can take it with my ${attacker} (${hang.move.san}). You can take back, but you'd still lose more than I do.`
+            ? `I can take it with my ${attacker} (${hang.move.san}). You can capture back, but you'd still lose more than I would.`
             : `Nothing protects it on ${sq}, so my ${attacker} can just take it (${hang.move.san}).`,
           danger: { from: hang.move.from, to: hang.move.to },
           better,
@@ -429,7 +435,7 @@ export function coachFeedback(input: CoachInput): CoachNote | null {
     const replyWhy = reply ? simpleWhy(m.after, replyUci!, 'me').text : '';
     const title =
       grade === 'inaccuracy'
-        ? 'Okay, but there was better'
+        ? 'Okay, but there was a better move'
         : grade === 'mistake'
           ? 'Hmm, not the best'
           : grade === 'miss'
@@ -561,7 +567,11 @@ export function narrateReply(fenBefore: string, uci: string, opts: { warn: boole
     out.danger = { from: mateThreat.move.from, to: mateThreat.move.to };
   } else if (pieceThreat) {
     const victim = NAME[pieceThreat.move.captured!];
-    parts.push(`Careful: my ${NAME[pieceThreat.move.piece]} is attacking your ${victim} on ${pieceThreat.move.to}. Move it, protect it, or block the attack.`);
+    // Only a bishop, rook or queen with a square between it and the target can be blocked.
+    const t = pieceThreat.move;
+    const gap = Math.max(Math.abs(t.from.charCodeAt(0) - t.to.charCodeAt(0)), Math.abs(Number(t.from[1]) - Number(t.to[1]))) > 1;
+    const blockable = gap && (t.piece === 'b' || t.piece === 'r' || t.piece === 'q');
+    parts.push(`Careful: my ${NAME[t.piece]} is attacking your ${victim} on ${t.to}. Move your ${victim}${blockable ? ', protect it, or block the attack' : ' or protect it'}.`);
     out.danger = { from: pieceThreat.move.from, to: pieceThreat.move.to };
   }
   if (parts.length) out.alert = parts.join(' ');

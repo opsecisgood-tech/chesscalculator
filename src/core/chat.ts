@@ -9,24 +9,33 @@ import { NAME, SIDE, VALUE, joinList, other, parseUci, turnOf } from './chessuti
 import { simpleWhy, threatsBy } from './coach';
 import { attackOn, dangerRank, kingDanger } from './danger';
 
+/** One move of the game, with what the coach made of it. */
+export interface LogEntry {
+  /** Move number. */
+  no: number;
+  color: Color;
+  who: 'you' | 'me';
+  san: string;
+  /** The coach's note on the player's move, or the reason for its own move. */
+  note: string;
+}
+
 export interface ChatContext {
   view: 'play' | 'learn';
   fen: string;
   /** The side the player plays. */
   side: Color;
-  /** The game so far, in SAN. */
-  moves: string[];
+  /** The game so far, move by move. */
+  log: LogEntry[];
   /** The engine's best move (UCI) for the side to move, once it's sure enough. */
   best: string | null;
-  /** A forced mate the engine sees for the player, in moves. */
-  mateIn: number | null;
-  /** "You're a little better." */
-  evalText: string | null;
+  /** The engine's score from the player's side: centipawns, or mate in N (negative: the coach mates). */
+  score: { cp?: number; mate?: number } | null;
   opening: string | null;
   /** The coach's note on the player's last move. */
   last: { san: string; title: string; text: string; better?: string } | null;
-  /** What the coach said about its own last move. */
-  reply: { san: string; text: string } | null;
+  /** The coach's last move: what it did, why, and any warning that came with it. */
+  reply: { san: string; text: string; why: string; alert?: string } | null;
   /** In the Courses view: the exercise on the board. */
   lesson: { title: string; task: string; prompt: string; hint?: string } | null;
   /** When the game is over: how it ended. */
@@ -148,10 +157,10 @@ export function detectIntent(question: string, view: 'play' | 'learn' = 'play'):
     return 'best';
   }
   if (/\b(who('s| is) winning|am i winning|am i losing|eval(uation)?|score|how am i doing|who('s| is) better|advantage|ahead|behind)\b/.test(q)) return 'eval';
+  if (/\b(why did you|your (last )?move|what did you (do|play)|why (that|this) move)\b/.test(q)) return 'reply';
   if (/\b(my (last )?move|that move|why (was|is) (that|it|my move) (bad|good|a mistake|a blunder|wrong|best)|what did i do wrong|explain (my|that|the last) move|was (that|it|my move) (good|bad|ok|okay))\b/.test(q)) {
     return 'last';
   }
-  if (/\b(why did you|your (last )?move|what did you (do|play)|why (that|this) move)\b/.test(q)) return 'reply';
   if (/\b(what|which) opening\b|\bopening (is this|name|called)\b|\bname of (this|the) opening\b/.test(q)) return 'opening';
   return 'unknown';
 }
@@ -177,6 +186,55 @@ function material(chess: Chess, color: Color): number {
 /** Pieces of `color` that the other side can win right now (or next move). */
 function looseFor(fen: string, color: Color) {
   return threatsBy(fen, other(color)).filter((t) => !t.mate && t.gain >= 2);
+}
+
+/** Ends a phrase with a full stop unless it already ends with punctuation: "Good move" → "Good move.", "Great move!" stays. */
+export function sentence(s: string): string {
+  const t = s.trim();
+  return !t || /[.!?…:]$/.test(t) ? t : `${t}.`;
+}
+
+/** Who is better, from the engine's score, in the coach's voice. */
+export function verdict(score: ChatContext['score']): string | null {
+  if (!score) return null;
+  if (score.mate !== undefined) {
+    if (score.mate === 0) return null;
+    return score.mate > 0 ? `You have a forced checkmate in ${score.mate}!` : `I have a forced checkmate in ${-score.mate}. Look out!`;
+  }
+  const cp = score.cp ?? 0;
+  const a = Math.abs(cp);
+  const you = cp > 0;
+  if (a < 35) return "It's about even.";
+  if (a < 90) return you ? "You're a little better." : "I'm a little better.";
+  if (a < 200) return you ? "You're clearly better." : "I'm clearly better.";
+  if (a < 500) return you ? "You're winning!" : "I'm winning.";
+  return you ? "You're totally winning!" : "I'm totally winning.";
+}
+
+/**
+ * "You're up a pawn." / "You're down 5 points of material." With the engine's
+ * score, it also explains when material and the score disagree.
+ */
+function materialText(chess: Chess, side: Color, score: ChatContext['score'] = null): string {
+  const diff = material(chess, side) - material(chess, other(side));
+  const cp = score?.mate !== undefined ? (score.mate > 0 ? 10000 : -10000) : score?.cp;
+  if (diff === 0) {
+    // Even material but a big edge: say where the edge comes from, so the two don't seem to disagree.
+    const edge = score?.mate === undefined ? score?.cp : undefined;
+    if (edge !== undefined && edge >= 150) return 'Material is even, but your pieces are doing more. Look for a way to win something.';
+    if (edge !== undefined && edge <= -150) return 'Material is even, but I have threats. Check what my pieces are attacking.';
+    return 'Material is even.';
+  }
+  const n = Math.abs(diff);
+  const amount = n === 1 ? 'a pawn' : `${n} points of material`;
+  if (diff < 0 && n >= 2 && cp !== undefined && cp > -90) return `You're down ${amount} for now, but you should be able to win it back.`;
+  if (diff > 0 && n >= 2 && cp !== undefined && cp < 90) return `You're up ${amount}, but my position makes up for it.`;
+  return diff > 0 ? `You're up ${amount}.` : `You're down ${amount}.`;
+}
+
+/** The engine's move with its reason, or a plain word when there's no simple reason. */
+function withWhy(lead: string, why: string): string {
+  return `${lead} ${why || 'The engine likes this quiet move best.'}`;
 }
 
 /** The built-in answer to a question about the game. */
@@ -222,6 +280,7 @@ export function answer(question: string, ctx: ChatContext): ChatAnswer {
       break;
   }
 
+  const mateIn = yourTurn && ctx.score?.mate !== undefined && ctx.score.mate > 0 ? ctx.score.mate : null;
   if (ctx.view === 'learn' && !ctx.lesson && ['best', 'hint', 'mate', 'danger', 'eval', 'last', 'reply'].includes(intent)) {
     return say('Pick a lesson first, then ask me about it.');
   }
@@ -229,7 +288,8 @@ export function answer(question: string, ctx: ChatContext): ChatAnswer {
     const l = ctx.lesson;
     return say(`${l.prompt}${l.hint ? ` Hint: ${l.hint}` : ''} The Hint button can show you more, step by step.`);
   }
-  if (ctx.over && ['best', 'hint', 'danger', 'mate'].includes(intent)) return say(`The game is over. ${ctx.over} Start a new game and ask me again!`);
+  if (ctx.over && intent === 'eval') return say(`The game is over. ${ctx.over}`);
+  if (ctx.over && ['best', 'hint', 'danger', 'mate'].includes(intent)) return say('The game is over, so there are no more moves to find. Start a new game and ask me again!');
   if (!chess) return { intent, text: "I can't read the position on the board right now.", sure: false };
 
   switch (intent) {
@@ -244,9 +304,9 @@ export function answer(question: string, ctx: ChatContext): ChatAnswer {
         const arrow: ChatArrow = { from: u.from, to: u.to, kind: 'best' };
         if (intent === 'hint' && san) {
           const piece = NAME[chess.get(u.from)!.type];
-          return say(`Look at your ${piece} on ${u.from}. Say "show me" if you want the move.`, { reveal: { text: `${san}. ${why}`, arrow } });
+          return say(`Look at your ${piece} on ${u.from}. Say "show me" if you want the move.`, { reveal: { text: withWhy(`Play ${san}.`, why), arrow } });
         }
-        return say(`Try ${san}. ${why}`, { arrows: [arrow] });
+        return say(withWhy(`Try ${san}.`, why), { arrows: [arrow] });
       }
       // No engine answer yet: the rules still spot the big things.
       const att = attackOn(ctx.fen, ctx.side);
@@ -269,15 +329,16 @@ export function answer(question: string, ctx: ChatContext): ChatAnswer {
       const loose = yourTurn ? looseFor(ctx.fen, ctx.side) : [];
       const arrows: ChatArrow[] = [];
       const parts: string[] = [];
+      const t = loose[0];
       if (d && dangerRank(d.level) >= 1) {
-        parts.push(`${d.headline}: ${d.text}`);
+        // The chat draws only the red checkmate arrows, so it doesn't point at orange ones.
+        parts.push(`${sentence(d.headline)} ${d.text.replace(' (orange arrows)', '')}`);
         for (const m of d.mates) arrows.push({ from: m.from, to: m.to, kind: 'danger' });
-      } else parts.push('Your king is safe right now. None of my pieces is aiming at it.');
-      if (loose.length) {
-        const t = loose[0];
-        parts.push(`${parts.length ? 'Also watch' : 'Watch'} your ${NAME[t.move.captured!]} on ${t.move.to}: my ${NAME[t.move.piece]} can take it.`);
-        arrows.push({ from: t.move.from, to: t.move.to, kind: 'danger' });
-      }
+        if (t) parts.push(`Also watch your ${NAME[t.move.captured!]} on ${t.move.to}: my ${NAME[t.move.piece]} can take it.`);
+      } else if (t) {
+        parts.push(`Your king is safe right now, but watch your ${NAME[t.move.captured!]} on ${t.move.to}: my ${NAME[t.move.piece]} can take it.`);
+      } else parts.push("You're safe right now. None of my pieces is aiming at your king, and nothing of yours is hanging.");
+      if (t) arrows.push({ from: t.move.from, to: t.move.to, kind: 'danger' });
       return say(parts.join(' '), { arrows });
     }
     case 'mate': {
@@ -288,12 +349,12 @@ export function answer(question: string, ctx: ChatContext): ChatAnswer {
           reveal: { text: `${m.san} is checkmate.`, arrow: { from: m.from, to: m.to, kind: 'chance' } },
         });
       }
-      if (yourTurn && ctx.mateIn && ctx.best) {
+      if (mateIn && ctx.best) {
         const san = sanOf(ctx.fen, ctx.best);
         const u = parseUci(ctx.best);
-        return say(`The engine sees a forced checkmate in ${ctx.mateIn} moves! It starts with ${san}.`, { arrows: [{ from: u.from, to: u.to, kind: 'best' }] });
+        return say(`You have a forced checkmate in ${mateIn} moves! It starts with ${san}.`, { arrows: [{ from: u.from, to: u.to, kind: 'best' }] });
       }
-      return say(mateAdvice(chess, ctx.side, att?.aims.length ?? 0));
+      return say(mateAdvice(chess, ctx.side, new Set(att?.aims.map((a) => a.from) ?? []).size));
     }
     case 'pieces': {
       const coach = other(ctx.side);
@@ -303,21 +364,18 @@ export function answer(question: string, ctx: ChatContext): ChatAnswer {
         ? say(`You have: ${mine}. I have: ${theirs}.`)
         : say(`${SIDE[ctx.side]} has: ${mine}. ${SIDE[coach]} has: ${theirs}.`);
     }
-    case 'eval': {
-      const me = material(chess, ctx.side);
-      const you = material(chess, other(ctx.side));
-      const mat = me === you ? 'Material is even.' : me > you ? `You're up ${me - you} in material.` : `You're down ${you - me} in material.`;
-      return say(`${ctx.evalText ?? ''} ${mat}`.trim());
-    }
+    case 'eval':
+      return say(`${verdict(ctx.score) ?? ''} ${materialText(chess, ctx.side, ctx.score)}`.trim());
     case 'last': {
       const l = ctx.last;
-      if (!l) return say(ctx.moves.length ? "I haven't finished looking at your last move yet. Ask again in a moment." : "You haven't made a move yet.");
-      return say(`About ${l.san}: ${l.title}.${l.text ? ` ${l.text}` : ''}${l.better ? ` Better was ${l.better}.` : ''}`);
+      if (!l) return say(ctx.log.some((e) => e.who === 'you') ? "I haven't finished looking at your last move yet. Ask again in a moment." : "You haven't made a move yet.");
+      return say(`About ${l.san}: ${sentence(l.title)}${l.text ? ` ${sentence(l.text)}` : ''}${l.better ? ` Better was ${l.better}.` : ''}`);
     }
     case 'reply': {
       const r = ctx.reply;
       if (!r) return say("I haven't moved yet.");
-      return say(r.text);
+      const why = r.why && !/castled/.test(r.text) ? r.why : /castled/.test(r.text) ? '' : "Nothing tricky: it's just a quiet move.";
+      return say([r.text, why, r.alert].filter(Boolean).join(' '));
     }
     case 'opening':
       return say(ctx.opening ? `This is the ${ctx.opening}.` : "This position doesn't match an opening I know by name. Maybe we've left the opening already.");
@@ -326,6 +384,7 @@ export function answer(question: string, ctx: ChatContext): ChatAnswer {
   }
 }
 
+/** `aims`: how many of the player's pieces aim at or near the coach's king. */
 function mateAdvice(chess: Chess, side: Color, aims: number): string {
   const mine = chess
     .board()
@@ -336,7 +395,7 @@ function mateAdvice(chess: Chess, side: Color, aims: number): string {
     .board()
     .flat()
     .filter((p) => p && p.color !== side && p.type !== 'k');
-  const aiming = aims ? ` Right now ${aims === 1 ? 'one of your pieces aims' : `your pieces aim ${aims} times`} near my king.` : '';
+  const aiming = aims ? ` Right now ${aims === 1 ? 'one of your pieces is' : `${aims} of your pieces are`} aiming near my king.` : '';
   if (!theirs.length) {
     if (mine.includes('q')) return 'With a queen: move her a knight\'s jump away from my king to box it in, walk your king closer, then check along the edge. Careful not to leave my king with no moves and no check: that\'s stalemate.';
     if (mine.filter((t) => t === 'r').length >= 2) return 'With two rooks: use one to cut my king off along a row, check with the other on the next row, and repeat like climbing a ladder until my king is on the edge.';
@@ -358,8 +417,27 @@ function pieceList(chess: Chess, color: Color): string {
   return out.join('; ');
 }
 
-/** Plain-language facts about the game, true by construction, for the language model's prompt. */
-export function factSheet(ctx: ChatContext): string {
+/** Most moves the game log keeps; older ones are dropped twenty at a time, so the log's start rarely changes. */
+const LOG_MAX = 40;
+
+/**
+ * The game so far, one move per line, oldest first, with what the coach made of
+ * each move. It only grows as the game goes on, so the model can keep what it
+ * has already read and only read the new moves.
+ */
+export function gameLog(ctx: ChatContext): string {
+  if (!ctx.log.length) return 'No moves yet.';
+  const start = ctx.log.length > LOG_MAX ? Math.floor((ctx.log.length - LOG_MAX / 2) / (LOG_MAX / 2)) * (LOG_MAX / 2) : 0;
+  const lines = ctx.log.slice(start).map((e) => `${e.no}${e.color === 'w' ? '.' : '...'} ${e.who === 'you' ? 'You' : 'Me'}: ${e.san}${e.note ? ` (${e.note})` : ''}`);
+  if (start) lines.unshift(`(The first ${start} moves are left out.)`);
+  return lines.join('\n');
+}
+
+/**
+ * Facts about the position on the board, true by construction, written the way
+ * the coach talks: "you" is the player, "I" is the coach.
+ */
+export function nowFacts(ctx: ChatContext): string {
   const lines: string[] = [];
   const you = ctx.side;
   const coach = other(you);
@@ -370,61 +448,61 @@ export function factSheet(ctx: ChatContext): string {
     chess = null;
   }
   if (ctx.view === 'learn') {
-    lines.push('The player is doing a lesson in the Courses.');
+    lines.push('You are doing a lesson in the Courses.');
     if (ctx.lesson) {
-      lines.push(`Lesson: "${ctx.lesson.title}". Task: ${ctx.lesson.task}. Coach's instruction: ${ctx.lesson.prompt}`);
-      if (ctx.lesson.hint) lines.push(`Hint for the lesson: ${ctx.lesson.hint}`);
+      lines.push(`Lesson: "${ctx.lesson.title}". Task: ${ctx.lesson.task}. What I asked you to do: ${ctx.lesson.prompt}`);
+      if (ctx.lesson.hint) lines.push(`Hint for this exercise: ${ctx.lesson.hint}`);
+      lines.push(`You play ${SIDE[you]} in this exercise.`);
     }
-  } else {
-    lines.push(`The player plays ${SIDE[you]}. You, the coach, play ${SIDE[coach]}.`);
-  }
-  if (chess) {
-    const turn = chess.turn();
-    if (ctx.view === 'play') {
-      lines.push(`It is ${turn === you ? "the player's" : 'your'} turn (${SIDE[turn]} to move).`);
-      lines.push(`The player's pieces (${SIDE[you]}): ${pieceList(chess, you)}.`);
-      lines.push(`Your pieces (${SIDE[coach]}): ${pieceList(chess, coach)}.`);
-      const diff = material(chess, you) - material(chess, coach);
-      lines.push(diff === 0 ? 'Material is even.' : `The ${diff > 0 ? 'player' : 'coach'} is ahead by ${Math.abs(diff)} points of material.`);
-    } else {
+    if (chess) {
       lines.push(`White pieces: ${pieceList(chess, 'w')}.`);
       lines.push(`Black pieces: ${pieceList(chess, 'b')}.`);
     }
-    if (chess.inCheck()) lines.push(`${SIDE[turn]}'s king is in check.`);
+    return lines.map((l) => `- ${l}`).join('\n');
   }
-  if (ctx.moves.length) lines.push(`Moves so far: ${ctx.moves.slice(-16).join(', ')}${ctx.moves.length > 16 ? ' (latest moves only)' : ''}.`);
+  if (!chess) return '- The board could not be read.';
+  const turn = chess.turn();
+  const yourTurn = turn === you;
+  lines.push(`You play ${SIDE[you]} and I play ${SIDE[coach]}. It's ${yourTurn ? 'your' : 'my'} turn.`);
+  lines.push(`Your pieces: ${pieceList(chess, you)}.`);
+  lines.push(`My pieces: ${pieceList(chess, coach)}.`);
+  lines.push(materialText(chess, you, ctx.score));
+  if (chess.inCheck()) lines.push(yourTurn ? 'Your king is in check.' : 'My king is in check.');
   if (ctx.opening) lines.push(`Opening: ${ctx.opening}.`);
-  if (ctx.over) lines.push(`The game is over: ${ctx.over}`);
-  if (chess && ctx.view === 'play' && !ctx.over) {
-    const yourTurn = chess.turn() === you;
-    if (yourTurn && ctx.best) {
-      const san = sanOf(ctx.fen, ctx.best);
-      if (san) lines.push(`The engine's best move for the player: ${san}. Why: ${simpleWhy(ctx.fen, ctx.best, 'you').text}`);
-    }
-    if (ctx.mateIn) lines.push(`The engine sees a forced checkmate for the player in ${ctx.mateIn}.`);
-    if (ctx.evalText) lines.push(`Who is better: ${ctx.evalText}`);
-    const d = kingDanger(ctx.fen, you, 'coach');
-    if (d && dangerRank(d.level) >= 1) lines.push(`Danger to the player's king: ${d.text}`);
-    else lines.push("The player's king is safe right now.");
-    if (yourTurn) {
-      const loose = looseFor(ctx.fen, you);
-      if (loose.length) lines.push(`The player's ${joinList(loose.map((t) => `${NAME[t.move.captured!]} on ${t.move.to}`))} can be taken by you.`);
-      const att = attackOn(ctx.fen, you);
-      if (att?.mateNow) lines.push(`The player can checkmate you right now with ${att.mates[0].san}.`);
-      const grab = looseFor(ctx.fen, coach)[0];
-      if (grab) lines.push(`The player can win your ${NAME[grab.move.captured!]} on ${grab.move.to} with ${grab.move.san}.`);
-    }
+  if (ctx.over) {
+    lines.push(`The game is over. ${ctx.over}`);
+    return lines.map((l) => `- ${l}`).join('\n');
   }
-  if (ctx.last) lines.push(`The player's last move was ${ctx.last.san}. Your note on it: ${ctx.last.title}. ${ctx.last.text}`.trim());
-  if (ctx.reply) lines.push(`Your last move was ${ctx.reply.san}. ${ctx.reply.text}`);
+  if (yourTurn && ctx.best) {
+    const san = sanOf(ctx.fen, ctx.best);
+    const why = simpleWhy(ctx.fen, ctx.best, 'you').text;
+    if (san) lines.push(`Best move for you (the engine's choice): ${san}.${why ? ` ${why}` : ''}`);
+  }
+  const v = verdict(ctx.score);
+  if (v) lines.push(`Who is better: ${v}`);
+  const d = kingDanger(ctx.fen, you, 'coach');
+  lines.push(d && dangerRank(d.level) >= 1 ? `Your king: ${d.text}` : 'Your king is safe.');
+  if (yourTurn) {
+    const loose = looseFor(ctx.fen, you);
+    if (loose.length) lines.push(`I can take your ${joinList(loose.map((t) => `${NAME[t.move.captured!]} on ${t.move.to}`))}.`);
+    const att = attackOn(ctx.fen, you);
+    if (att?.mateNow) lines.push(`You can checkmate me right now with ${att.mates[0].san}.`);
+    const grab = looseFor(ctx.fen, coach)[0];
+    if (grab) lines.push(`You can win my ${NAME[grab.move.captured!]} on ${grab.move.to} with ${grab.move.san}.`);
+  }
   return lines.map((l) => `- ${l}`).join('\n');
 }
 
+/** Everything the language model is told about the game: the moves so far, then the position now. */
+export function factSheet(ctx: ChatContext): string {
+  return ctx.view === 'play' ? `GAME SO FAR:\n${gameLog(ctx)}\n\nRIGHT NOW:\n${nowFacts(ctx)}` : `RIGHT NOW:\n${nowFacts(ctx)}`;
+}
+
 export const SYSTEM_PROMPT =
-  'You are Coach, a friendly chess coach inside a chess app, talking with a beginner. You play against them in the Play tab and teach them in the Courses. ' +
+  'You are Coach, a friendly chess coach inside a chess app, talking with a beginner. You play games against them and teach them lessons. ' +
   'Chess basics: the queen is the strongest piece (9 points), then the rook (5), bishop and knight (3 each) and pawn (1). The king is not worth points: it can never be captured, and checkmating it wins the game. ' +
-  'Answer in one to three short, simple sentences. Use the FACTS for anything about the current game or lesson, and never make up moves, pieces or squares that are not in the FACTS. ' +
-  "If the FACTS don't cover something, give general chess advice instead. Be warm and encouraging. Plain text only: no lists, no markdown.";
+  'Answer in one to three short, simple sentences. Everything below is written the way you talk: "you" is the player and "I" is you, the coach. Always talk to the player as "you". ' +
+  "Use it for anything about the current game or lesson, and never make up moves, pieces or squares that aren't there. If it doesn't cover the question, give general chess advice. Be warm and encouraging. Plain text only: no lists, no markdown.";
 
 export interface ChatTurn {
   role: 'user' | 'assistant';
@@ -439,19 +517,31 @@ export interface ChatTurn {
  */
 export function buildMessages(history: ChatTurn[], question: string, ctx: ChatContext): { role: 'system' | 'user' | 'assistant'; content: string }[] {
   return [
-    { role: 'system', content: `${SYSTEM_PROMPT}\n\nFACTS:\n${factSheet(ctx)}` },
+    { role: 'system', content: `${SYSTEM_PROMPT}\n\n${factSheet(ctx)}` },
     ...history.slice(-6),
     { role: 'user', content: question },
   ];
 }
 
-/** Tidies a model reply for the chat bubble: no markdown, a few sentences at most. */
+const YOU_VERB: Record<string, string> = { has: 'have', is: 'are', was: 'were', does: 'do', needs: 'need', wants: 'want', plays: 'play' };
+
+/**
+ * Tidies a model reply for the chat bubble: no markdown, a few sentences at most,
+ * and "the player" turned back into "you" when a small model slips into it.
+ */
 export function tidyReply(text: string, maxSentences = 4): string {
   let t = text
     .replace(/<think>[\s\S]*?<\/think>/g, '')
     .replace(/\*\*|__|`|^#+\s*/gm, '')
     .replace(/^\s*[-*]\s+/gm, '')
     .replace(/\s+/g, ' ')
+    .replace(/\bThe player's\b/g, 'Your')
+    .replace(/\bthe player's\b/g, 'your')
+    .replace(/\bThe player\b/g, 'You')
+    .replace(/\bthe player\b/g, 'you')
+    .replace(/\bThe coach's\b/g, 'My')
+    .replace(/\bthe coach's\b/g, 'my')
+    .replace(/\b(you|You) (has|is|was|does|needs|wants|plays)\b/g, (_m, y: string, v: string) => `${y} ${YOU_VERB[v]}`)
     .trim();
   const sentences = t.match(/[^.!?]+[.!?]+(\s|$)|[^.!?]+$/g) ?? [t];
   if (sentences.length > maxSentences) t = sentences.slice(0, maxSentences).join('').trim();

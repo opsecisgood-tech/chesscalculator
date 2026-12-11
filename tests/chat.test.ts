@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { answer, buildMessages, detectIntent, factSheet, tidyReply, type ChatContext } from '../src/core/chat';
+import { answer, buildMessages, detectIntent, factSheet, gameLog, sentence, tidyReply, verdict, type ChatContext, type LogEntry } from '../src/core/chat';
 
 const START = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
 
@@ -8,10 +8,9 @@ function ctx(over: Partial<ChatContext> = {}): ChatContext {
     view: 'play',
     fen: START,
     side: 'w',
-    moves: [],
+    log: [],
     best: null,
-    mateIn: null,
-    evalText: null,
+    score: null,
     opening: null,
     last: null,
     reply: null,
@@ -73,7 +72,7 @@ describe('grounded answers', () => {
     const a = answer('hint please', ctx({ best: 'g1f3' }));
     expect(a.text).toContain('knight on g1');
     expect(a.arrows).toBeUndefined();
-    expect(a.reveal?.text).toMatch(/^Nf3\./);
+    expect(a.reveal?.text).toMatch(/^Play Nf3\./);
     expect(a.reveal?.arrow).toEqual({ from: 'g1', to: 'f3', kind: 'best' });
   });
 
@@ -112,6 +111,11 @@ describe('grounded answers', () => {
     expect(answer('what should I play', ctx({ fen })).sure).toBe(false);
   });
 
+  it('says when lost material can be won back', () => {
+    const fen = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/R1BQKBNR w KQkq - 0 1';
+    expect(answer("who's winning", ctx({ fen, score: { cp: 10 } })).text).toBe("It's about even. You're down 3 points of material for now, but you should be able to win it back.");
+  });
+
   it('explains pieces and words', () => {
     expect(answer('how does the knight move?', ctx()).text).toMatch(/L/);
     expect(answer('what is a fork?', ctx()).text).toMatch(/two things at once/);
@@ -124,16 +128,44 @@ describe('grounded answers', () => {
     expect(answer('which piece is the strongest', ctx()).text).toMatch(/^The queen is the strongest piece/);
   });
 
-  it('counts material for "who is winning"', () => {
+  it('says who is winning in the coach\'s voice, with material', () => {
     const fen = 'rnb1kbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
-    const a = answer("who's winning?", ctx({ fen, evalText: "You're winning." }));
-    expect(a.text).toBe("You're winning. You're up 9 in material.");
+    expect(answer("who's winning?", ctx({ fen, score: { cp: 900 } })).text).toBe("You're totally winning! You're up 9 points of material.");
+    const pawnDown = 'rnbqkbnr/pppppppp/8/8/8/8/1PPPPPPP/RNBQKBNR w KQkq - 0 1';
+    expect(answer("who's winning?", ctx({ fen: pawnDown, score: { cp: -120 } })).text).toBe("I'm clearly better. You're down a pawn.");
+    expect(answer('am I winning', ctx({ score: { mate: -2 } })).text).toBe('I have a forced checkmate in 2. Look out! Material is even.');
+    expect(verdict({ cp: 10 })).toBe("It's about even.");
+    // Even material with a big edge says where the edge comes from.
+    expect(answer("who's winning?", ctx({ score: { cp: -400 } })).text).toBe("I'm winning. Material is even, but I have threats. Check what my pieces are attacking.");
   });
 
-  it("repeats the coach's notes", () => {
+  it('keeps game-over answers short', () => {
+    const over = 'Checkmate. I win this one. My queen on g3 attacks your king.';
+    expect(answer('what should I play?', ctx({ over })).text).toBe('The game is over, so there are no more moves to find. Start a new game and ask me again!');
+    expect(answer("who's winning?", ctx({ over })).text).toBe(`The game is over. ${over}`);
+  });
+
+  it("repeats the coach's notes without doubled punctuation", () => {
     const last = { san: 'Qh5', title: 'Too early', text: 'The queen can be chased.', better: 'Nf3' };
     expect(answer('was my move bad?', ctx({ last })).text).toBe('About Qh5: Too early. The queen can be chased. Better was Nf3.');
-    expect(answer('why did you play that?', ctx({ reply: { san: 'Nc6', text: 'I played Nc6 to guard my pawn.' } })).text).toBe('I played Nc6 to guard my pawn.');
+    const great = { san: 'e4', title: 'Excellent!', text: 'Almost perfect.' };
+    expect(answer('was my move good?', ctx({ last: great })).text).toBe('About e4: Excellent! Almost perfect.');
+    expect(sentence('Best move!')).toBe('Best move!');
+    expect(sentence('Good move')).toBe('Good move.');
+  });
+
+  it('explains the coach\'s own move with a reason', () => {
+    const reply = { san: 'e5', text: 'I moved my pawn to e5.', why: 'It claims the middle of the board.' };
+    expect(answer('why did you play that?', ctx({ reply })).text).toBe('I moved my pawn to e5. It claims the middle of the board.');
+    const quiet = { san: 'a6', text: 'I moved my pawn to a6.', why: '', alert: 'Careful: my knight is attacking your rook on h1. Move your rook or protect it.' };
+    expect(answer('why that move?', ctx({ reply: quiet })).text).toBe(
+      "I moved my pawn to a6. Nothing tricky: it's just a quiet move. Careful: my knight is attacking your rook on h1. Move your rook or protect it.",
+    );
+  });
+
+  it('reveals a hint as a full sentence', () => {
+    const a = answer('hint', ctx({ best: 'e2e3' }));
+    expect(a.reveal?.text).toBe('Play e3. The engine likes this quiet move best.');
   });
 
   it('helps with the lesson instead of the engine in the Courses', () => {
@@ -156,20 +188,44 @@ describe('grounded answers', () => {
 });
 
 describe('facts for the language model', () => {
-  it('lists sides, pieces and the engine move', () => {
-    const f = factSheet(ctx({ best: 'e2e4', moves: [], evalText: 'Even.' }));
-    expect(f).toContain('The player plays White. You, the coach, play Black.');
-    expect(f).toContain("It is the player's turn (White to move).");
-    expect(f).toContain("The player's pieces (White): king e1; queen d1; rooks a1 and h1;");
-    expect(f).toContain('Your pieces (Black): king e8;');
-    expect(f).toContain('Material is even.');
-    expect(f).toContain("The engine's best move for the player: e4.");
-    expect(f).toContain("The player's king is safe right now.");
+  it('writes the position in the coach\'s voice', () => {
+    const f = factSheet(ctx({ best: 'e2e4', score: { cp: 20 } }));
+    expect(f).toContain('GAME SO FAR:\nNo moves yet.');
+    expect(f).toContain("- You play White and I play Black. It's your turn.");
+    expect(f).toContain('- Your pieces: king e1; queen d1; rooks a1 and h1;');
+    expect(f).toContain('- My pieces: king e8;');
+    expect(f).toContain('- Material is even.');
+    expect(f).toContain("- Best move for you (the engine's choice): e4. It claims the middle of the board.");
+    expect(f).toContain("- Who is better: It's about even.");
+    expect(f).toContain('- Your king is safe.');
+    expect(f).not.toMatch(/the player/i);
   });
 
   it('includes threats against the player', () => {
     const fen = 'r1bqkbnr/pppp1ppp/2n5/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR b KQkq - 3 3';
-    expect(factSheet(ctx({ fen, side: 'b' }))).toMatch(/Danger to the player's king: .*Qxf7#/);
+    expect(factSheet(ctx({ fen, side: 'b' }))).toMatch(/- Your king: .*Qxf7#/);
+  });
+
+  it('keeps a move-by-move log that only grows', () => {
+    const log: LogEntry[] = [
+      { no: 1, color: 'w', who: 'you', san: 'e4', note: 'Best move! It claims the middle of the board.' },
+      { no: 1, color: 'b', who: 'me', san: 'e5', note: 'It claims the middle of the board.' },
+      { no: 2, color: 'w', who: 'you', san: 'Qh5', note: '' },
+    ];
+    expect(gameLog(ctx({ log }))).toBe('1. You: e4 (Best move! It claims the middle of the board.)\n1... Me: e5 (It claims the middle of the board.)\n2. You: Qh5');
+    // The text for the first moves stays the same as moves are added, so the model can reuse what it read.
+    const before = factSheet(ctx({ log: log.slice(0, 2) }));
+    const after = factSheet(ctx({ log }));
+    const logPart = (t: string) => t.slice(0, t.indexOf('\n\nRIGHT NOW'));
+    expect(logPart(after).startsWith(logPart(before))).toBe(true);
+  });
+
+  it('drops old moves twenty at a time in long games', () => {
+    const long: LogEntry[] = Array.from({ length: 45 }, (_, i) => ({ no: Math.floor(i / 2) + 1, color: i % 2 ? 'b' : 'w', who: i % 2 ? 'me' : 'you', san: 'a3', note: '' }));
+    const text = gameLog(ctx({ log: long }));
+    expect(text.split('\n')[0]).toBe('(The first 20 moves are left out.)');
+    expect(text.split('\n')).toHaveLength(26);
+    expect(gameLog(ctx({ log: long.slice(0, 40) })).split('\n')).toHaveLength(40);
   });
 
   it('puts the rules and facts first, then the conversation, then the question', () => {
@@ -182,7 +238,7 @@ describe('facts for the language model', () => {
       ctx(),
     );
     expect(msgs[0].role).toBe('system');
-    expect(msgs[0].content).toMatch(/^You are Coach[\s\S]*\n\nFACTS:\n- The player plays White/);
+    expect(msgs[0].content).toMatch(/^You are Coach[\s\S]*\n\nGAME SO FAR:\nNo moves yet\.\n\nRIGHT NOW:\n- You play White/);
     expect(msgs[1]).toEqual({ role: 'user', content: 'hi' });
     expect(msgs.at(-1)).toEqual({ role: 'user', content: 'why is the center important?' });
   });
@@ -190,5 +246,6 @@ describe('facts for the language model', () => {
   it('tidies model replies', () => {
     expect(tidyReply('**Great** question!\n- Develop your knights.\n- Castle early.')).toBe('Great question! Develop your knights. Castle early.');
     expect(tidyReply('One. Two. Three. Four. Five.', 3)).toBe('One. Two. Three.');
+    expect(tidyReply("The player has a good position. The player's knight is strong.")).toBe('You have a good position. Your knight is strong.');
   });
 });

@@ -167,9 +167,16 @@ function describe(d: DescribeInput, voice: Voice): { headline: string; text: str
       return { headline: 'Checkmate', text: 'Your king is in check and every square it could run to is covered.' };
     case 'check': {
       const who = d.checkers.map(piece);
-      const out = d.escapes.length
-        ? `Your king can step to ${joinList(d.escapes)}, or you can block or capture the attacker.`
-        : 'Your king has nowhere to step, so block the check or capture the attacker.';
+      // The ways out that really exist: the legal moves say which.
+      const moves = d.chess.turn() === d.side ? d.chess.moves({ verbose: true }) : [];
+      const steps = unique(moves.filter((m) => m.piece === 'k' && !d.checkers.includes(m.to)).map((m) => m.to));
+      const take = moves.some((m) => d.checkers.includes(m.to));
+      const block = moves.some((m) => m.piece !== 'k' && !d.checkers.includes(m.to));
+      const ways: string[] = [];
+      if (steps.length) ways.push(`move your king to ${orList(steps)}`);
+      if (take) ways.push(d.checkers.length === 1 ? `take ${their} ${NAME[d.chess.get(d.checkers[0])!.type]}` : 'take the attacker');
+      if (block) ways.push('block the check');
+      const out = ways.length ? `You can ${orList(ways)}.` : 'There is no way out.';
       return { headline: 'Check!', text: `${cap(joinList(who))} ${who.length > 1 ? 'are' : 'is'} attacking your king. ${out}` };
     }
     case 'threat': {

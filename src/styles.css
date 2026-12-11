@@ -252,6 +252,19 @@ button svg {
 .engine-state[data-state='loading']::before {
   animation: pulse 1s ease-in-out infinite alternate;
 }
+/* Once the engine is ready, the green dot says it all; the words stay for screen readers. */
+.engine-state[data-state='ready'] {
+  padding: 8px;
+  cursor: help;
+}
+.engine-state[data-state='ready'] .es-text {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
 .top-link {
   color: var(--text);
   font-size: 13.5px;
@@ -2758,36 +2771,23 @@ button.link {
 .kw-chance {
   color: #7fd9b3;
 }
-.kw-key {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 14px;
-  margin-top: 6px !important;
+.kw-close {
+  flex: none;
+  align-self: flex-start;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin: -4px -6px 0 0;
+  padding: 0;
+  border-radius: 8px;
+  background: transparent;
+  box-shadow: none;
   color: var(--muted);
-  font-size: 12px;
-  font-weight: 700;
 }
-.kw-key span::before {
-  content: '';
-  display: inline-block;
-  width: 16px;
-  height: 4px;
-  margin-right: 6px;
-  border-radius: 2px;
-  vertical-align: middle;
-  background: var(--c);
-}
-.kw-key .k-mate {
-  --c: #e5484d;
-}
-.kw-key .k-aim {
-  --c: #f28c38;
-}
-.kw-key .k-chance {
-  --c: #2fb380;
-}
-.kw-key span[hidden] {
-  display: none;
+.kw-close:hover {
+  color: var(--text);
+  background: var(--panel-2);
 }
 @media (prefers-reduced-motion: reduce) {
   .king-watch .kw-icon {
@@ -3025,13 +3025,24 @@ button.link {
     radial-gradient(circle 3px, var(--muted) 98%, transparent) 100% 50% / 8px 8px no-repeat;
   animation: chat-pulse 1s ease-in-out infinite;
 }
+/* One row that scrolls sideways, so the quick questions never push the chat down. */
 .chat-chips {
   display: flex;
-  flex-wrap: wrap;
   gap: 6px;
-  margin-top: 10px;
+  margin: 10px -2px 0;
+  padding: 0 2px 3px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+  -webkit-mask-image: linear-gradient(90deg, #000 85%, transparent);
+  mask-image: linear-gradient(90deg, #000 85%, transparent);
+}
+.chat-chips::-webkit-scrollbar {
+  display: none;
 }
 .chat-chips .chip {
+  flex: none;
+  white-space: nowrap;
   padding: 6px 11px;
   border-radius: 999px;
   font-size: 12.5px;

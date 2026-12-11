@@ -5,7 +5,7 @@ import { Analyzer, legalCount, type PositionResult } from './analyzer';
 import { Editor } from './editor';
 import { LessonPlayer } from './lessons-ui';
 import { ChatPanel } from './chat-ui';
-import type { ChatArrow, ChatContext } from '../core/chat';
+import { sentence, type ChatArrow, type ChatContext, type LogEntry } from '../core/chat';
 import { loadSettings, saveSettings, type BoardLayout, type Settings, type Side } from './settings';
 import { Game, type Ply } from '../core/game';
 import { SIDE, fenKey, formatLine, other, parseUci, pvToSan, START_FEN, turnOf, withTurn } from '../core/chessutil';
@@ -18,6 +18,7 @@ import {
   narrateReply,
   pickBotMove,
   practiceFor,
+  simpleWhy,
   type CoachNote,
   type Narration,
 } from '../core/coach';
@@ -67,8 +68,14 @@ const ICON = {
   plus: '<path d="M10.6 4h2.8v6.6H20v2.8h-6.6V20h-2.8v-6.6H4v-2.8h6.6z"/>',
   edit: '<path d="M15.2 3.6l5.2 5.2L9.6 19.6 3 21l1.4-6.6zM6.6 15.6l-.6 2.4 2.4-.6z"/>',
   pen: '<path d="M4.4 17.9 14.6 7.7H9.3V5.3H18.7v9.4h-2.4V9.4L6.1 19.6z"/><circle cx="5" cy="19" r="2.2"/>',
+  close: '<path d="M6.4 4.6 12 10.2l5.6-5.6 1.8 1.8-5.6 5.6 5.6 5.6-1.8 1.8-5.6-5.6-5.6 5.6-1.8-1.8 5.6-5.6-5.6-5.6z"/>',
   bulb: '<path d="M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2zM9 19h6v1.5a1.5 1.5 0 0 1-1.5 1.5h-3A1.5 1.5 0 0 1 9 20.5z"/>',
 };
+
+/** King danger worth a strip and arrows. One piece looking near the king is normal chess; the chat still explains it if asked. */
+function worthShowing(d: { level: Parameters<typeof dangerRank>[0] }): boolean {
+  return dangerRank(d.level) >= 2;
+}
 
 /** Drops arrows that repeat an earlier one (same squares), keeping the first. */
 function uniqueArrows(list: Arrow[]): Arrow[] {
@@ -259,7 +266,7 @@ export class App {
       <header class="topbar">
         <a class="brand" href="./" aria-label="Chess Calculator home">${BRAND_SVG}<span>Chess Calculator</span></a>
         ${this.pageTabsHtml()}
-        <span class="engine-state" data-state="loading" role="status">Starting Stockfish…</span>
+        <span class="engine-state" data-state="loading" role="status"><span class="es-text">Starting the engine…</span></span>
         <a class="top-link only-calc" href="./bookmarklet.html">Bookmarklet</a>
         <button type="button" class="icon-btn" data-act="settings" title="Settings" aria-label="Settings">${svgIcon(ICON.gear)}</button>
       </header>
@@ -299,10 +306,9 @@ export class App {
           <div class="king-watch only-play" role="status" aria-live="polite" hidden>
             <span class="kw-icon" aria-hidden="true"></span>
             <div class="kw-body">
-              <p class="kw-head"><strong class="kw-title"></strong><button type="button" class="head-link" data-act="danger-off" title="Turn off king danger arrows (Settings can turn them back on)">Hide</button></p>
+              <p class="kw-head"><strong class="kw-title"></strong><button type="button" class="kw-close" data-act="danger-off" title="Hide king danger arrows (Settings can turn them back on)" aria-label="Hide king danger arrows">${svgIcon(ICON.close, 16)}</button></p>
               <p class="kw-text"></p>
               <p class="kw-chance" hidden></p>
-              <p class="kw-key" aria-hidden="true"><span class="k-mate">Checkmate move</span><span class="k-aim">Aiming at your king</span><span class="k-chance" hidden>Your attack</span></p>
             </div>
           </div>
         </section>
@@ -337,13 +343,6 @@ export class App {
               <div class="seg" role="radiogroup" aria-labelledby="first-label">
                 <button type="button" role="radio" data-act="first" data-first="me">Me</button>
                 <button type="button" role="radio" data-act="first" data-first="them">Opponent</button>
-              </div>
-            </div>
-            <div class="side-row">
-              <span class="side-label" id="layout-label">Board layout</span>
-              <div class="seg" role="radiogroup" aria-labelledby="layout-label">
-                <button type="button" role="radio" data-act="layout" data-layout="standard" title="The usual board: queen on the d-file, king on the e-file">Chess.com</button>
-                <button type="button" role="radio" data-act="layout" data-layout="mirrored" title="The board mirrored left to right, so the king and queen trade places">Duolingo</button>
               </div>
             </div>
             <p class="game-note" aria-live="polite"></p>
@@ -387,7 +386,6 @@ export class App {
           </details>
           <div class="panel-foot only-play">
             <button type="button" class="ghost" data-act="io">Import / export</button>
-            <button type="button" class="ghost" data-act="settings">Settings</button>
             <a class="ghost-btn foot-link only-calc" href="./bookmarklet.html">Bookmarklet</a>
           </div>
         </aside>
@@ -415,7 +413,10 @@ export class App {
         judge: (fen, uci) => this.engineJudge(fen, uci),
         progress: () => this.progress,
         saveProgress: (p) => this.saveProgress(p),
-        changed: () => this.renderTurn(),
+        changed: () => {
+          this.renderTurn();
+          this.chat?.positionChanged();
+        },
       });
       this.chat = new ChatPanel(this.q('.chat'), {
         context: () => this.chatContext(),
@@ -444,9 +445,9 @@ export class App {
 
   /** The beginner's corner in coach mode: the rules that matter, piece values, habits, practice. */
   private learnHtml(): string {
-    let closed = false;
+    let open = false;
     try {
-      closed = localStorage.getItem(LEARN_KEY) === '1';
+      open = localStorage.getItem(LEARN_KEY) === '0';
     } catch {
       /* storage unavailable */
     }
@@ -458,7 +459,7 @@ export class App {
       ['wq', 9, 'Queen'],
     ];
     return `
-          <details class="card learn only-coach only-play"${closed ? '' : ' open'}>
+          <details class="card learn only-coach only-play"${open ? ' open' : ''}>
             <summary>New to chess? Start here</summary>
             <div class="learn-body">
               <p class="learn-courses">Want step-by-step lessons with exercises? <a href="#learn">Open the Courses</a></p>
@@ -544,6 +545,12 @@ export class App {
           <label class="field row"><span>Badge style</span>
             <select name="badges">${opt('glossy', 'Glossy', s.badges)}${opt('flat', 'Flat', s.badges)}</select></label>
           <h3>Board</h3>
+          <div class="field row"><span id="layout-label">Layout</span>
+            <div class="seg" role="radiogroup" aria-labelledby="layout-label">
+              <button type="button" role="radio" data-act="layout" data-layout="standard" title="The usual board: queen on the d-file, king on the e-file">Chess.com</button>
+              <button type="button" role="radio" data-act="layout" data-layout="mirrored" title="The board mirrored left to right, so the king and queen trade places">Duolingo</button>
+            </div></div>
+          <p class="fine">Duolingo mirrors the board, so the king and queen trade places. Same game, same moves.</p>
           <label class="field row"><span>Board colors</span>
             <select name="theme">${opt('green', 'Green', s.theme)}${opt('walnut', 'Walnut', s.theme)}${opt('slate', 'Slate', s.theme)}</select></label>
           ${check('sound', 'Move sounds')}
@@ -939,14 +946,6 @@ export class App {
     saveSettings(this.settings);
     this.board.setMirrored(layout === 'mirrored');
     this.syncLayout();
-    const msg =
-      layout === 'mirrored'
-        ? 'Duolingo layout: the board is mirrored, so the king and queen trade places. Same game, same moves.'
-        : 'Chess.com layout: the usual board, queen on the left of the king for White.';
-    this.gameNote(msg);
-    window.setTimeout(() => {
-      if (this.q('.game-note').textContent === msg) this.gameNote('');
-    }, 4500);
   }
 
   private syncLayout() {
@@ -1191,6 +1190,8 @@ export class App {
     if (fen !== this.drawnOn) {
       this.drawnOn = fen;
       this.board.clearUserDrawings();
+      // Smart chat reads the game again after every move.
+      this.chat?.positionChanged();
     }
     if (this.retry && this.retry.fen !== fen) this.retry = null;
     const chess = new Chess(fen);
@@ -1269,7 +1270,7 @@ export class App {
         who = won ? 'won' : 'lost';
         color = outcome.winner ?? 'n';
         title = won ? 'You won!' : 'You lost';
-        sub = won ? 'Checkmate. Nice one!' : 'Checkmate. Get them next time.';
+        sub = won ? 'Checkmate. Nice one!' : this.isCoach() ? 'Checkmate. Get me next time!' : 'Checkmate. Better luck next time.';
         actions = '<button type="button" class="primary" data-act="again">Play again</button>';
       } else if (outcome) {
         who = 'draw';
@@ -1631,7 +1632,7 @@ export class App {
   /** What the chat knows about the board: the game against the coach, or the lesson. */
   private chatContext(): ChatContext | null {
     if (this.editor) return null;
-    const base = { moves: [] as string[], best: null, mateIn: null, evalText: null, opening: null, last: null, reply: null, over: null };
+    const base = { log: [] as LogEntry[], best: null, score: null, opening: null, last: null, reply: null, over: null };
     if (this.inLearn()) {
       const info = this.lessons!.chatInfo();
       return { ...base, view: 'learn', fen: info?.fen ?? this.game.fen, side: info?.side ?? 'w', lesson: info?.lesson ?? null };
@@ -1641,7 +1642,7 @@ export class App {
     const played = this.game.plies.slice(0, this.game.cursor);
     const r = this.current && fenKey(this.current.fen) === fenKey(fen) ? this.current : null;
     const top = r && (r.done || r.depth >= 10) ? r.lines[0] : undefined;
-    const score = top ? lineScore(top) : null;
+    const white = top ? toWhite(lineScore(top), turnOf(fen)) : null;
     const outcome = this.outcome();
     const mine = [...played].reverse().find((p) => p.color === side);
     const note = mine ? this.coachNotes.get(this.gradeKey(mine.fenBefore, mine.uci)) : undefined;
@@ -1650,23 +1651,46 @@ export class App {
     let over: string | null = null;
     if (outcome) {
       const end = gameOverNote(fen, outcome, side);
-      over = `${end.title}. ${end.text}`;
+      over = `${sentence(end.title)} ${end.text}`;
     }
     return {
       ...base,
       view: 'play',
       fen,
       side,
-      moves: played.map((p) => p.san),
+      log: played.map((p) => this.logEntry(p)),
       best: this.bestHere(),
-      mateIn: score?.mate !== undefined && score.mate > 0 && turnOf(fen) === side ? score.mate : null,
-      evalText: score && !outcome ? casualVerdict(toWhite(score, turnOf(fen)), side) || null : null,
+      score: white && !outcome ? (side === 'w' ? white : negate(white)) : null,
       opening: openingName(this.game.fens()),
       last: mine && note ? { san: mine.san, title: note.title, text: note.text, better: note.better?.san } : null,
-      reply: lastPly && narr ? { san: lastPly.san, text: narr.text } : null,
+      reply: lastPly && narr ? { san: lastPly.san, text: narr.text, why: this.coachWhy(lastPly), alert: narr.alert } : null,
       lesson: null,
       over,
     };
+  }
+
+  /** Why the coach played one of its moves (cached: the chat asks for every move of the game). */
+  private whyCache = new Map<string, string>();
+  private coachWhy(p: Ply): string {
+    const key = this.gradeKey(p.fenBefore, p.uci);
+    let why = this.whyCache.get(key);
+    if (why === undefined) {
+      why = simpleWhy(p.fenBefore, p.uci, 'me').text;
+      this.whyCache.set(key, why);
+    }
+    return why;
+  }
+
+  /** One move for the chat's game log: the coach's note on your move, or why it played its own. */
+  private logEntry(p: Ply): LogEntry {
+    const you = p.color === this.settings.side;
+    let text = '';
+    if (you) {
+      const n = this.coachNotes.get(this.gradeKey(p.fenBefore, p.uci));
+      if (n) text = [sentence(n.title), n.text].filter(Boolean).join(' ');
+    } else text = this.coachWhy(p);
+    if (text.length > 150) text = `${text.slice(0, 147).replace(/\s+\S*$/, '')}…`;
+    return { no: parseInt(p.fenBefore.split(' ')[5] ?? '1', 10) || 1, color: p.color, who: you ? 'you' : 'me', san: p.san, note: text };
   }
 
   /** Arrows from a chat answer, kept until the position changes. */
@@ -1704,7 +1728,7 @@ export class App {
     const d = this.dangerNow();
     if (!d) return { arrows, tints };
     const mine = d.mine;
-    if (mine && dangerRank(mine.level) >= 1) {
+    if (mine && worthShowing(mine)) {
       for (const m of mine.mates) arrows.push({ from: m.from, to: m.to, color: DANGER.mate, width: 15, opacity: 0.95 });
       for (const a of aimsToDraw(mine)) arrows.push({ from: a.from, to: a.to, color: DANGER.aim, width: 8, opacity: 0.62 });
       for (const sq of mine.covered) tints.push({ square: sq, color: DANGER.mate, opacity: 0.2 });
@@ -1714,7 +1738,10 @@ export class App {
     if (t) {
       // Your mate in one shows as a gold square, not an arrow: you still get to find the move.
       if (t.mateNow) for (const m of t.mates) tints.push({ square: m.to, color: DANGER.gold, opacity: 0.55 });
-      for (const a of aimsToDraw(t, 6, 2)) arrows.push({ from: a.from, to: a.to, color: DANGER.chance, width: 8, opacity: 0.55 });
+      // Like the strip: one piece looking at the king is normal, two or more is an attack worth showing.
+      if (new Set(t.aims.map((a) => a.from)).size >= 2) {
+        for (const a of aimsToDraw(t, 6, 2)) arrows.push({ from: a.from, to: a.to, color: DANGER.chance, width: 8, opacity: 0.55 });
+      }
     }
     return { arrows, tints };
   }
@@ -1725,13 +1752,13 @@ export class App {
     if (!el) return;
     const d = this.dangerNow();
     const mine = d?.mine ?? null;
-    const showMine = !!mine && dangerRank(mine.level) >= 1;
+    const showMine = !!mine && worthShowing(mine);
     const t = d?.theirs ?? null;
     let chance = '';
     if (t?.mateNow) chance = 'You can checkmate right now! Look at the gold square.';
-    else if (t && t.aims.length && this.myTurn()) {
+    else if (t && this.myTurn()) {
       const n = new Set(t.aims.map((a) => a.from)).size;
-      chance = `${n === 1 ? 'One of your pieces is' : `${n} of your pieces are`} aiming at the enemy king (green arrows).`;
+      if (n >= 2) chance = `${n} of your pieces are aiming at the enemy king (green arrows).`;
     }
     if (!showMine && !chance) {
       el.hidden = true;
@@ -1752,9 +1779,6 @@ export class App {
       text.textContent = chance;
       text.hidden = false;
     }
-    this.q<HTMLElement>('.k-mate').hidden = !showMine || !mine!.mates.length;
-    this.q<HTMLElement>('.k-aim').hidden = !showMine || !aimsToDraw(mine!).length;
-    this.q<HTMLElement>('.k-chance').hidden = !t?.aims.length;
   }
 
   /* ================= coach ================= */
@@ -2492,12 +2516,14 @@ export class App {
   private showEngineStatus(s: string, detail?: string) {
     const el = this.q('.engine-state');
     el.dataset.state = s;
+    const text = this.q('.es-text');
     if (s === 'ready') {
-      el.textContent = `${this.engine.name.replace(/\s+\d{6,}.*$/, '')} ready`;
-      el.title = this.engine.threads > 1 ? `${this.engine.threads} threads` : '';
+      const name = this.engine.name.replace(/\s+\d{6,}.*$/, '');
+      text.textContent = `${name} ready`;
+      el.title = `${name} is ready${this.engine.threads > 1 ? ` (${this.engine.threads} threads)` : ''}. It runs in your browser.`;
       this.q('.engine-name').textContent = this.engine.name;
     } else if (s === 'error') {
-      el.textContent = 'Engine failed to start';
+      text.textContent = 'Engine failed to start';
       el.title = detail ?? '';
       this.renderAnalysis();
     }

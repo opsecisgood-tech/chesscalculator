@@ -6,6 +6,7 @@
  */
 import { answer, buildMessages, detectIntent, tidyReply, type ChatArrow, type ChatContext, type ChatTurn } from '../core/chat';
 import { CHAT_MODELS, LocalLlm, llmSupported, modelById, type ChatModel, type LlmState } from './local-llm';
+import { turnOf } from '../core/chessutil';
 
 export interface ChatHost {
   /** What the chat knows about the board right now, or null when it can't help (editing the board). */
@@ -33,7 +34,7 @@ function loadPrefs(): Prefs {
 }
 
 const CHIPS: Record<'play' | 'learn', string[]> = {
-  play: ['What should I play?', 'Am I in danger?', 'How do I checkmate?', 'Was my move good?', "Who's winning?"],
+  play: ['What should I play?', 'Was my move good?', 'Am I in danger?', "Who's winning?", 'How do I checkmate?'],
   learn: ["I'm stuck", 'Am I in danger?', "What's a back-rank mate?", 'How does the knight move?'],
 };
 
@@ -51,11 +52,17 @@ export class ChatPanel {
   private prefs = loadPrefs();
   private history: ChatTurn[] = [];
   private reveal: { fen: string; text: string; arrow: ChatArrow } | null = null;
+  /** The move already suggested in this position: later hints keep to it while the engine keeps thinking. */
+  private suggested: { fen: string; uci: string } | null = null;
   private abort: AbortController | null = null;
   /** A question waiting for smart chat to finish loading. */
   private queued: { q: string; bubble: HTMLElement } | null = null;
   private cached: Partial<Record<ChatModel['id'], number>> = {};
   private view: 'play' | 'learn' = 'play';
+  private followTimer = 0;
+  /** Smart chat is reading the latest move. */
+  private following = false;
+  private lastKind: LlmState['kind'] = 'off';
 
   private logEl!: HTMLOListElement;
   private chipsEl!: HTMLElement;
@@ -113,6 +120,18 @@ export class ChatPanel {
     this.pill = r.querySelector('.chat-pill')!;
     this.setup = r.querySelector('.chat-setup')!;
     this.renderChips();
+    // A mouse wheel scrolls the one-row chip strip sideways.
+    this.chipsEl.addEventListener(
+      'wheel',
+      (e) => {
+        const c = this.chipsEl;
+        if (Math.abs(e.deltaY) <= Math.abs(e.deltaX) || c.scrollWidth <= c.clientWidth) return;
+        const before = c.scrollLeft;
+        c.scrollLeft += e.deltaY;
+        if (c.scrollLeft !== before) e.preventDefault();
+      },
+      { passive: false },
+    );
 
     this.form.addEventListener('submit', (e) => {
       e.preventDefault();
@@ -128,7 +147,7 @@ export class ChatPanel {
     // Keys typed here are for the chat, not the board's shortcuts.
     this.input.addEventListener('keydown', (e) => e.stopPropagation());
     // Give smart chat a head start on the position while the question is typed.
-    this.input.addEventListener('focus', () => this.prewarm());
+    this.input.addEventListener('focus', () => this.follow(true));
     r.addEventListener('click', (e) => {
       const b = (e.target as HTMLElement).closest<HTMLElement>('[data-chat]');
       if (!b || (b as HTMLButtonElement).disabled) return;
@@ -243,10 +262,12 @@ export class ChatPanel {
         this.host.showArrows([r.arrow]);
         this.reveal = null;
         this.remember(q, r.text);
-      } else this.setText(reply, 'Nothing to show yet. Ask me for a hint first.');
+      } else this.setText(reply, ctx.over ? 'The game is over, so there is no move to show. Start a new game and ask me for a hint.' : 'Nothing to show yet. Ask me for a hint first.');
       return;
     }
+    if (this.suggested?.fen === ctx.fen && ctx.best) ctx.best = this.suggested.uci;
     const a = answer(q, ctx);
+    if ((a.intent === 'best' || a.intent === 'hint') && ctx.best) this.suggested = { fen: ctx.fen, uci: ctx.best };
     if (a.sure || (a.text && !this.llm.ready)) {
       this.setText(reply, a.text);
       this.host.showArrows(a.arrows ?? []);
@@ -314,10 +335,29 @@ export class ChatPanel {
     }
   }
 
-  private prewarm() {
+  /**
+   * The board changed (a move, a new game, a new exercise). Smart chat reads the
+   * game again, so it already knows every move when you ask.
+   */
+  positionChanged() {
+    clearTimeout(this.followTimer);
     if (!this.llm.ready) return;
+    this.followTimer = window.setTimeout(() => this.follow(), 900);
+  }
+
+  /** Feeds the game to smart chat. `now`: even on the coach's turn (the player is about to ask). */
+  private follow(now = false) {
+    if (!this.llm.ready || this.abort) return;
     const ctx = this.host.context();
-    if (ctx) this.llm.warm(buildMessages([], '', ctx));
+    if (!ctx) return;
+    // The coach is about to reply, which would change the facts straight away: wait for its move.
+    if (!now && ctx.view === 'play' && !ctx.over && turnOf(ctx.fen) !== ctx.side) return;
+    this.following = true;
+    this.paintPill();
+    void this.llm.warm(buildMessages([], '', ctx)).finally(() => {
+      this.following = false;
+      this.paintPill();
+    });
   }
 
   private syncSend() {
@@ -364,9 +404,12 @@ export class ChatPanel {
     await this.refreshCached();
   }
 
-  private onLlm(s: LlmState) {
+  private paintPill() {
+    const s = this.llm.state;
     const text = this.pill.querySelector('.chat-pill-text')!;
-    this.pill.dataset.state = s.kind;
+    const following = this.following && s.kind === 'ready';
+    this.pill.dataset.state = following ? 'busy' : s.kind;
+    this.pill.title = following ? 'Smart chat is reading the latest move, so it knows the whole game when you ask' : '';
     switch (s.kind) {
       case 'off':
         text.textContent = 'Smart chat off';
@@ -378,7 +421,7 @@ export class ChatPanel {
         text.textContent = 'Loading…';
         break;
       case 'ready':
-        text.textContent = 'Smart chat on';
+        text.textContent = following ? 'Reading the game…' : 'Smart chat on';
         break;
       case 'busy':
         text.textContent = 'Thinking…';
@@ -387,6 +430,12 @@ export class ChatPanel {
         text.textContent = "Smart chat didn't load";
         break;
     }
+  }
+
+  private onLlm(s: LlmState) {
+    const was = this.lastKind;
+    this.lastKind = s.kind;
+    this.paintPill();
     if (s.kind === 'ready' && this.queued) {
       const { q, bubble } = this.queued;
       this.queued = null;
@@ -398,9 +447,10 @@ export class ChatPanel {
       this.setText(this.queued.bubble, s.kind === 'error' ? s.message : 'Smart chat is off, so I can only answer questions about the game.');
       this.queued = null;
     }
-    if (s.kind === 'ready') {
+    // Just loaded: read the game so far straight away.
+    if (s.kind === 'ready' && was !== 'ready' && was !== 'busy') {
       void this.refreshCached();
-      if (document.activeElement === this.input) this.prewarm();
+      this.follow(document.activeElement === this.input);
     }
     if (!this.setup.hidden) this.renderSetup();
   }
@@ -418,7 +468,7 @@ export class ChatPanel {
       el(
         'p',
         'chat-setup-lead',
-        'Smart chat runs a small AI model on this device, in its memory. It downloads once and stays saved in this browser. Nothing you type leaves your device.',
+        "Smart chat runs a small AI model in this device's memory. It downloads once and stays in this browser. Nothing you type leaves your device.",
       ),
     );
 

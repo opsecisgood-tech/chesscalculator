@@ -99,4 +99,15 @@ describe('attackOn and aimsToDraw', () => {
     for (const a of drawn) perPiece.set(a.from, (perPiece.get(a.from) ?? 0) + 1);
     for (const n of perPiece.values()) expect(n).toBeLessThanOrEqual(3);
   });
+
+  it('only offers ways out of check that exist', () => {
+    // A bishop right next to the king can be taken but not blocked.
+    const d = kingDanger('6k1/8/8/8/8/8/3b4/4K3 w - - 0 1', 'w')!;
+    expect(d.level).toBe('check');
+    expect(d.text).toMatch(/^My bishop on d2 is attacking your king\. You can move your king to .* or take my bishop\.$/);
+    expect(d.text).not.toMatch(/block/);
+    // A rook check from afar can be blocked.
+    const r = kingDanger('4r1k1/8/8/8/8/8/3B4/4K3 w - - 0 1', 'w')!;
+    expect(r.text).toMatch(/block the check/);
+  });
 });

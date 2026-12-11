@@ -129,14 +129,22 @@ export class LocalLlm {
 
   private warmed = '';
   private warming: Promise<void> | null = null;
+  /** The newest facts that arrived while the model was still reading older ones. */
+  private nextWarm: LlmMessage[] | null = null;
 
   /**
-   * Reads the rules and facts ahead of a question (while the player is still
-   * typing), so the answer starts sooner. Only the first message is read.
+   * Reads the rules and the game ahead of a question, so the answer starts
+   * sooner. Called after every move; only the first message is read. The model
+   * keeps what it has read, so after a move it only reads what changed.
    */
-  warm(messages: LlmMessage[]): void {
+  warm(messages: LlmMessage[]): Promise<void> {
     const key = messages[0]?.content ?? '';
-    if (this.state.kind !== 'ready' || !this.wllama || this.warming || this.warmed === key) return;
+    if (this.state.kind !== 'ready' || !this.wllama) return Promise.resolve();
+    if (this.warming) {
+      this.nextWarm = messages;
+      return this.warming;
+    }
+    if (this.warmed === key) return Promise.resolve();
     const w = this.wllama;
     this.warming = (async () => {
       try {
@@ -147,7 +155,11 @@ export class LocalLlm {
       } finally {
         this.warming = null;
       }
+      const next = this.nextWarm;
+      this.nextWarm = null;
+      if (next && this.wllama === w) await this.warm(next);
     })();
+    return this.warming;
   }
 
   /**
@@ -190,6 +202,7 @@ export class LocalLlm {
     const w = this.wllama;
     this.wllama = null;
     this.warmed = '';
+    this.nextWarm = null;
     if (this.warming) await this.warming;
     if (w) await w.exit().catch(() => undefined);
   }
